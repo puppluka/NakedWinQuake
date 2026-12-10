@@ -258,14 +258,18 @@ set(DOS_SOURCES
 
 # Windows platform sources
 set(WIN_SOURCES
+    cd_win.c
     conproc.c
     in_win.c
+    net_udp.h
     net_win.c
     net_wins.c
     net_wins.h
     net_wipx.c
     net_wipx.h
-    net_udp.h
+    snd_win.c
+    sys_win.c
+    sys_wina.S
     sys_wind.c
 )
 

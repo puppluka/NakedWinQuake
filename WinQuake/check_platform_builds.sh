@@ -30,7 +30,8 @@ DOS_FILES="cd_audio.c dos_v2.c in_dos.c mplib.c mplpc.c net_bw.c net_comx.c
 	vid_dos.c vid_ext.c vid_vga.c vregset.c"
 
 # The Windows C files in WIN_SOURCES.
-WIN_FILES="conproc.c in_win.c net_udp.c net_win.c net_wins.c net_wipx.c sys_wind.c"
+WIN_FILES="cd_win.c conproc.c in_win.c net_udp.c net_win.c net_wins.c net_wipx.c
+	snd_win.c sys_win.c sys_wind.c"
 fails=0
 skips=0
 
@@ -149,6 +150,10 @@ else
 	for f in $WIN_FILES; do skip "$f (MSVC not found)"; done
 fi
 
+# vid_win.c draws with the SciTech MGL library, whose headers are not in the
+# repo, so it cannot compile here.
+skip "vid_win.c (needs the MGL SDK)"
+
 # ---------------------------------------------------------------- MSYS2 gcc
 # MSYS2 has its own root, which can be on any drive too. MSYS2_ROOT can name it.
 # Otherwise look in the usual places, in a running MSYS2 shell, and on the PATH.
@@ -217,6 +222,16 @@ else
 			"$GCC" -m32 -std=gnu89 -Wno-implicit-function-declaration -fsyntax-only \
 			-I. -isystem "$HEADERS" "$f"
 	done
+fi
+
+# sys_wina.S is x86 assembly for the GNU assembler, which comes with MinGW.
+if [ -z "$GCC" ]; then
+	skip "sys_wina.S (no gcc)"
+elif "$GCC" -c -o "$TMP/sys_wina.o" sys_wina.S > "$TMP/sys_wina.S.log" 2>&1; then
+	pass "sys_wina.S (MinGW as)"
+else
+	fail "sys_wina.S (MinGW as)"
+	head -5 "$TMP/sys_wina.S.log"
 fi
 
 
