@@ -63,43 +63,71 @@ posix_path () {
 	esac
 }
 
+# Git Bash does not list the drive mounts in its root, so a search of / misses
+# C:, D: and the rest. Try each letter instead.
+drives () {
+	local d
+	for d in {a..z}; do
+		[ -d "/$d" ] && printf '%s\n' "/$d"
+	done
+}
+
 # vswhere.exe sits in the Visual Studio Installer folder. That folder can be on
 # any drive, and the program is sometimes on the PATH.
 find_vswhere () {
-	local p
+	local p drv
 	for p in "${VSWHERE:-}" \
 		/c/Program\ Files\ \(x86\)/Microsoft\ Visual\ Studio/Installer/vswhere.exe \
-		/c/Program\ Files/Microsoft\ Visual\ Studio/Installer/vswhere.exe \
-		/*/Program\ Files*/Microsoft\ Visual\ Studio/Installer/vswhere.exe; do
+		/c/Program\ Files/Microsoft\ Visual\ Studio/Installer/vswhere.exe; do
 		[ -n "$p" ] && [ -f "$p" ] && { printf '%s\n' "$p"; return 0; }
+	done
+	for drv in $(drives); do
+		for p in "$drv"/Program\ Files*/Microsoft\ Visual\ Studio/Installer/vswhere.exe; do
+			[ -f "$p" ] && { printf '%s\n' "$p"; return 0; }
+		done
 	done
 	p=$(command -v vswhere.exe 2>/dev/null || command -v vswhere 2>/dev/null || true)
 	[ -n "$p" ] && { printf '%s\n' "$p"; return 0; }
 	return 1
 }
 
-# The vcvars32.bat of a Visual Studio install, found without vswhere.exe.
+# The vcvars32.bat of a Visual Studio install, found without vswhere.exe. The
+# explicit install comes first. Otherwise take the newest version, so 2022 wins
+# over 2019, and a Build Tools install counts too.
 find_vcvars () {
-	local p
-	for p in "$(posix_path "${VSINSTALLDIR:-}")" \
-		/*/Program\ Files*/Microsoft\ Visual\ Studio/*/VC/Auxiliary/Build/vcvars32.bat \
-		/*/Program\ Files*/Microsoft\ Visual\ Studio/*/*/VC/Auxiliary/Build/vcvars32.bat; do
-		[ -n "$p" ] && [ -f "$p" ] && { printf '%s\n' "$p"; return 0; }
-	done
-	return 1
+	local p list drv
+	p="$(posix_path "${VSINSTALLDIR:-}")/VC/Auxiliary/Build/vcvars32.bat"
+	[ -f "$p" ] && { printf '%s\n' "$p"; return 0; }
+	# The fifth path part is the version, for example .../2022/Community/...
+	list=$(
+		for drv in $(drives); do
+			for p in "$drv"/Program\ Files*/Microsoft\ Visual\ Studio/*/VC/Auxiliary/Build/vcvars32.bat \
+				"$drv"/Program\ Files*/Microsoft\ Visual\ Studio/*/*/VC/Auxiliary/Build/vcvars32.bat; do
+				[ -f "$p" ] && printf '%s\n' "$p"
+			done
+		done | sort -t/ -k5,5V -k1,1
+	)
+	[ -n "$list" ] || return 1
+	printf '%s\n' "$list" | tail -n 1
 }
 
 VCVARS=""
 VSWHERE_EXE=$(find_vswhere || true)
 if [ -n "$VSWHERE_EXE" ]; then
-	VSDIR=$(posix_path "$("$VSWHERE_EXE" -latest -property installationPath 2>/dev/null | tr -d '\r')")
+	# -products * also finds a Build Tools install, which is not a full
+	# Visual Studio product.
+	VSDIR=$(posix_path "$("$VSWHERE_EXE" -latest -products '*' -property installationPath 2>/dev/null | tr -d '\r')")
 	if [ -n "$VSDIR" ] && [ -f "$VSDIR/VC/Auxiliary/Build/vcvars32.bat" ]; then
 		VCVARS="$VSDIR/VC/Auxiliary/Build/vcvars32.bat"
 	fi
 fi
 [ -z "$VCVARS" ] && VCVARS=$(find_vcvars || true)
 
-if [ -n "$VCVARS" ]; then
+# The cmd file needs the Windows form of each path, which only cygpath gives.
+HAVE_CYGPATH=0
+command -v cygpath >/dev/null 2>&1 && HAVE_CYGPATH=1
+
+if [ -n "$VCVARS" ] && [ "$HAVE_CYGPATH" -eq 1 ]; then
 	run_cl () {
 		cat > "$TMP/msvc.cmd" <<EOF
 @echo off
@@ -115,6 +143,8 @@ EOF
 		fail "sys_wind.c (MSVC)"
 		grep -E "error|fatal" "$TMP/msvc.log" | head -5
 	fi
+elif [ -n "$VCVARS" ]; then
+	skip "sys_wind.c (no cygpath)"
 else
 	skip "sys_wind.c (MSVC not found)"
 fi
@@ -123,13 +153,16 @@ fi
 # MSYS2 has its own root, which can be on any drive too. MSYS2_ROOT can name it.
 # Otherwise look in the usual places, in a running MSYS2 shell, and on the PATH.
 find_msys_gcc () {
-	local p
+	local p drv
 	for p in "${MSYS2_GCC:-}" "${MSYS2_ROOT:+${MSYS2_ROOT%/}/usr/bin/gcc.exe}" \
-		"${MSYS2_HOME:+${MSYS2_HOME%/}/usr/bin/gcc.exe}" \
-		/c/msys64/usr/bin/gcc.exe /c/msys32/usr/bin/gcc.exe \
-		/c/msys2/usr/bin/gcc.exe /c/msys/usr/bin/gcc.exe \
-		/*/msys64/usr/bin/gcc.exe /*/msys2/usr/bin/gcc.exe; do
+		"${MSYS2_HOME:+${MSYS2_HOME%/}/usr/bin/gcc.exe}"; do
 		[ -n "$p" ] && [ -x "$p" ] && { printf '%s\n' "$p"; return 0; }
+	done
+	for drv in $(drives); do
+		for p in "$drv"/msys64/usr/bin/gcc.exe "$drv"/msys32/usr/bin/gcc.exe \
+			"$drv"/msys2/usr/bin/gcc.exe "$drv"/msys/usr/bin/gcc.exe; do
+			[ -x "$p" ] && { printf '%s\n' "$p"; return 0; }
+		done
 	done
 	if [ -n "${MSYSTEM:-}" ] && [ -x /usr/bin/gcc.exe ] && [ -x /usr/bin/bash.exe ]; then
 		printf '%s\n' /usr/bin/gcc.exe
