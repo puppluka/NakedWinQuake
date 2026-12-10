@@ -146,9 +146,15 @@ MSYS_GCC=$(find_msys_gcc || true)
 MSYS_BASH=""
 [ -n "$MSYS_GCC" ] && MSYS_BASH="${MSYS_GCC%gcc.exe}bash.exe"
 
+# MSYS2 has its own mounts, so a Git Bash path such as /tmp points elsewhere in
+# it. Give it a Windows path as an argument: a login MSYS2 shell drops variables
+# whose names start with MSYS_.
+MSYS_SRC=$(cygpath -m "$SRC" 2>/dev/null || printf '%s\n' "$SRC")
+
 if [ -x "$MSYS_GCC" ] && [ -x "$MSYS_BASH" ]; then
 	if MSYSTEM=MSYS "$MSYS_BASH" -lc \
-		"cd '$SRC' && gcc -std=gnu11 -fsyntax-only -I. sys_linux.c" > "$TMP/linux.log" 2>&1; then
+		'cd "$1" && gcc -std=gnu11 -fsyntax-only -I. sys_linux.c' bash "$MSYS_SRC" \
+		> "$TMP/linux.log" 2>&1; then
 		pass "sys_linux.c (MSYS2 gcc)"
 	else
 		fail "sys_linux.c (MSYS2 gcc)"
