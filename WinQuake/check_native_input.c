@@ -1,5 +1,6 @@
 // check_native_input.c -- drives the real mouse against a running native
-// build and reports PASS or FAIL for each input check.
+// build and reports PASS or FAIL for each input check. The checks run once in
+// a window and once in borderless fullscreen.
 //
 // Start it from check_native_input.sh. It needs the addresses of a few game
 // globals, so it can read the view angles, the button state and the ammo.
@@ -33,6 +34,10 @@ static DWORD	pid;
 static HMODULE	base;
 static int		passed, failed;
 
+static const char	*mode = "windowed";
+static int			s_stats, s_view;
+static int			r_cl, r_cls, r_dest, r_attack, r_mlook, r_active;
+
 static void pass (const char *name)
 {
 	printf ("PASS  %s\n", name);
@@ -49,10 +54,12 @@ static void fail (const char *name)
 
 static void check (const char *name, int ok)
 {
+	printf ("%s  %-10s %s\n", ok ? "PASS" : "FAIL", mode, name);
+	fflush (stdout);
 	if (ok)
-		pass (name);
+		passed++;
 	else
-		fail (name);
+		failed++;
 }
 
 static int load_symbols (const char *path)
@@ -110,6 +117,16 @@ static float read_float (int rva)
 	if (rva < 0 || !ReadProcessMemory (proc, (BYTE *)base + rva, &v, 4, &n) || n != 4)
 		return -999999;
 	return v;
+}
+
+static float read_pitch (void)
+{
+	return read_float (r_cl + s_view);
+}
+
+static float read_yaw (void)
+{
+	return read_float (r_cl + s_view + 4);
 }
 
 static void pump (int ms)
@@ -170,6 +187,16 @@ static int force_foreground (void)
 		pump (400);
 	}
 
+	// Windows can refuse the calls above. A window that is minimized and
+	// then restored takes the front on its own.
+	if (GetForegroundWindow () != game)
+	{
+		ShowWindow (game, SW_MINIMIZE);
+		pump (500);
+		ShowWindow (game, SW_RESTORE);
+		pump (800);
+	}
+
 	return GetForegroundWindow () == game;
 }
 
@@ -195,6 +222,47 @@ static void mouse (DWORD flags)
 	SendInput (1, &in, sizeof (in));
 }
 
+// A real Alt+Enter, the key the game uses for fullscreen.
+static void alt_enter (void)
+{
+	INPUT in[4];
+
+	ZeroMemory (in, sizeof (in));
+	in[0].type = INPUT_KEYBOARD;
+	in[0].ki.wVk = VK_MENU;
+	in[1].type = INPUT_KEYBOARD;
+	in[1].ki.wVk = VK_RETURN;
+	in[2].type = INPUT_KEYBOARD;
+	in[2].ki.wVk = VK_RETURN;
+	in[2].ki.dwFlags = KEYEVENTF_KEYUP;
+	in[3].type = INPUT_KEYBOARD;
+	in[3].ki.wVk = VK_MENU;
+	in[3].ki.dwFlags = KEYEVENTF_KEYUP;
+	SendInput (4, in, sizeof (INPUT));
+}
+
+static int is_fullscreen (void)
+{
+	LONG style = GetWindowLong (game, GWL_STYLE);
+
+	return (style & WS_POPUP) && !(style & WS_CAPTION);
+}
+
+static int set_fullscreen (int want)
+{
+	int i;
+
+	for (i = 0; i < 3; i++)
+	{
+		if (is_fullscreen () == want)
+			return 1;
+		alt_enter ();
+		pump (900);
+	}
+
+	return is_fullscreen () == want;
+}
+
 // True when the attack button is down at any time in the next ms milliseconds.
 static int watch_attack (int rva, int ms, int want)
 {
@@ -211,6 +279,115 @@ static int watch_attack (int rva, int ms, int want)
 	return seen;
 }
 
+// Bring the pitch near level with real pointer moves, so the look checks have
+// room before they reach the -70 and +80 stops.
+static void level_view (POINT center)
+{
+	int i;
+
+	for (i = 0; i < 20; i++)
+	{
+		float pitch = read_pitch ();
+
+		if (fabs (pitch) < 5)
+			break;
+
+		SetCursorPos (center.x, center.y + (pitch > 0 ? -150 : 150));
+		pump (110);
+	}
+}
+
+static int run_checks (void)
+{
+	POINT	center;
+	RECT	cr;
+	float	yaw0, yaw1, yaw2, yaw3, pitch0, pitch1, pitch2;
+	int		shells0, shells1, shells2, ammo0, ammo1, held, released;
+
+	// do not move the pointer or click while another program is in front
+	if (!force_foreground () || GetForegroundWindow () != game)
+	{
+		fail ("game window in front");
+		return 0;
+	}
+
+	check ("game window in front", 1);
+	check ("mouse grabbed", read_int (r_active) == 1);
+	check ("mouse look on", (read_int (r_mlook + KBUTTON_STATE) & 1) == 1);
+
+	GetClientRect (game, &cr);
+	center.x = cr.right / 2;
+	center.y = cr.bottom / 2;
+	ClientToScreen (game, &center);
+
+	// The pointer can be far from the middle, and then the first measured
+	// step would not be 150 pixels. Move it in first and let the game settle.
+	SetCursorPos (center.x, center.y);
+	pump (300);
+
+	level_view (center);
+
+	yaw0 = read_yaw ();
+	pitch0 = read_pitch ();
+
+	// turn right: the view yaw must go down
+	move (center, 150, 0, 5);
+	yaw1 = read_yaw ();
+	check ("yaw turns right with the pointer", yaw1 - yaw0 < -25 && yaw1 - yaw0 > -80);
+
+	// and back to where it started
+	move (center, -150, 0, 5);
+	yaw2 = read_yaw ();
+	check ("yaw comes back", fabs (yaw2 - yaw0) < 20);
+
+	// look down: pitch must go up
+	move (center, 0, 150, 5);
+	pitch1 = read_pitch ();
+	check ("pitch looks down", pitch1 - pitch0 > 25 && pitch1 - pitch0 < 80);
+
+	// and up past the horizon
+	move (center, 0, -150, 10);
+	pitch2 = read_pitch ();
+	yaw3 = read_yaw ();
+	check ("pitch looks up", pitch2 - pitch0 < -25 && pitch2 - pitch0 > -80);
+	check ("yaw stays put while looking", fabs (yaw3 - yaw2) < 20);
+
+	printf ("info: %s yaw %.2f %.2f %.2f %.2f, pitch %.2f %.2f %.2f\n", mode,
+		yaw0, yaw1, yaw2, yaw3, pitch0, pitch1, pitch2);
+	fflush (stdout);
+
+	// one real click must fire one shell
+	shells0 = read_int (r_cl + s_stats + CL_SHELLS * 4);
+	ammo0 = read_int (r_cl + s_stats + CL_AMMO * 4);
+
+	mouse (MOUSEEVENTF_LEFTDOWN);
+	held = watch_attack (r_attack + KBUTTON_STATE, 80, 1);
+	mouse (MOUSEEVENTF_LEFTUP);
+	released = watch_attack (r_attack + KBUTTON_STATE, 500, 0);
+	pump (800);
+
+	shells1 = read_int (r_cl + s_stats + CL_SHELLS * 4);
+	ammo1 = read_int (r_cl + s_stats + CL_AMMO * 4);
+
+	check ("click reaches the game", held && released);
+	check ("click fires", shells1 < shells0 || ammo1 < ammo0);
+
+	// a held button must keep firing
+	mouse (MOUSEEVENTF_LEFTDOWN);
+	held = watch_attack (r_attack + KBUTTON_STATE, 2500, 1);
+	mouse (MOUSEEVENTF_LEFTUP);
+	released = watch_attack (r_attack + KBUTTON_STATE, 500, 0);
+	pump (600);
+
+	shells2 = read_int (r_cl + s_stats + CL_SHELLS * 4);
+
+	check ("held button stays down", held);
+	check ("button release reaches the game", released);
+	check ("holding keeps firing", shells2 <= shells1 - 2);
+
+	return 1;
+}
+
 // Close the game and make sure it is gone, so the next run starts clean.
 static void close_game (void)
 {
@@ -224,14 +401,8 @@ int main (int argc, char **argv)
 	STARTUPINFOA		si;
 	PROCESS_INFORMATION	pi;
 	char				cmd[512];
-	POINT				center;
-	RECT				cr;
-	int					i, settled = 0, s_stats, s_view;
-	int					r_cl, r_cls, r_dest, r_attack, r_mlook, r_active;
-	int					r_mx, r_my;
-	float				yaw0, yaw1, yaw2, yaw3, pitch0, pitch1, pitch2;
-	int					shells0, shells1, shells2, ammo0, ammo1;
-	int					held, released;
+	int					i, settled = 0;
+	float				yaw0;
 
 	if (argc < 6)
 	{
@@ -262,11 +433,9 @@ int main (int argc, char **argv)
 	r_attack = sym ("in_attack");
 	r_mlook = sym ("in_mlook");
 	r_active = sym ("mouseactive");
-	r_mx = sym ("mouse_x");
-	r_my = sym ("mouse_y");
 
 	if (r_cl < 0 || r_cls < 0 || r_dest < 0 || r_attack < 0 ||
-		r_mlook < 0 || r_active < 0 || r_mx < 0 || r_my < 0)
+		r_mlook < 0 || r_active < 0)
 	{
 		fail ("symbols found");
 		printf ("0 passed, 1 failed\n");
@@ -324,17 +493,14 @@ int main (int argc, char **argv)
 
 	// wait for the map: the start demo may still be playing, and a moving
 	// world makes every check below meaningless
-	yaw0 = read_float (r_cl + s_view + 4);
+	yaw0 = read_yaw ();
 	for (i = 0; i < 40 && !settled; i++)
 	{
-		float	next;
-
 		pump (500);
-		next = read_float (r_cl + s_view + 4);
-		if (fabs (next - yaw0) < 0.01 && read_int (r_cls) == 2 &&
+		if (fabs (read_yaw () - yaw0) < 0.01 && read_int (r_cls) == 2 &&
 			read_int (r_dest) == 0)
 			settled = 1;
-		yaw0 = next;
+		yaw0 = read_yaw ();
 	}
 
 	if (!settled)
@@ -347,77 +513,20 @@ int main (int argc, char **argv)
 
 	pass ("map ready (world still)");
 
-	// the window can lose the front again while the map loads
-	if (!force_foreground ())
+	mode = "windowed";
+	if (run_checks ())
 	{
-		fail ("game window in front");
-		close_game ();
-		printf ("%d passed, %d failed\n", passed, failed);
-		return 1;
+		// the same checks again in borderless fullscreen
+		mode = "fullscreen";
+		if (set_fullscreen (1))
+		{
+			pass ("switched to borderless fullscreen");
+			pump (1200);
+			run_checks ();
+		}
+		else
+			fail ("switch to borderless fullscreen");
 	}
-
-	check ("game window in front", GetForegroundWindow () == game);
-	check ("mouse grabbed", read_int (r_active) == 1);
-	check ("mouse look on", (read_int (r_mlook + KBUTTON_STATE) & 1) == 1);
-
-	GetClientRect (game, &cr);
-	center.x = cr.right / 2;
-	center.y = cr.bottom / 2;
-	ClientToScreen (game, &center);
-
-	yaw0 = read_float (r_cl + s_view + 4);
-	pitch0 = read_float (r_cl + s_view);
-
-	// turn right: the view yaw must go down
-	move (center, 150, 0, 5);
-	yaw1 = read_float (r_cl + s_view + 4);
-	check ("yaw turns right with the pointer", yaw1 - yaw0 < -25 && yaw1 - yaw0 > -80);
-
-	// and back to where it started
-	move (center, -150, 0, 5);
-	yaw2 = read_float (r_cl + s_view + 4);
-	check ("yaw comes back", fabs (yaw2 - yaw0) < 20);
-
-	// look down: pitch must go up
-	move (center, 0, 150, 5);
-	pitch1 = read_float (r_cl + s_view);
-	check ("pitch looks down", pitch1 - pitch0 > 25 && pitch1 - pitch0 < 80);
-
-	// and up past the horizon
-	move (center, 0, -150, 10);
-	pitch2 = read_float (r_cl + s_view);
-	yaw3 = read_float (r_cl + s_view + 4);
-	check ("pitch looks up", pitch2 - pitch0 < -25 && pitch2 - pitch0 > -80);
-	check ("yaw stays put while looking", fabs (yaw3 - yaw2) < 20);
-
-	// one real click must fire one shell
-	shells0 = read_int (r_cl + s_stats + CL_SHELLS * 4);
-	ammo0 = read_int (r_cl + s_stats + CL_AMMO * 4);
-
-	mouse (MOUSEEVENTF_LEFTDOWN);
-	held = watch_attack (r_attack + KBUTTON_STATE, 80, 1);
-	mouse (MOUSEEVENTF_LEFTUP);
-	released = watch_attack (r_attack + KBUTTON_STATE, 500, 0);
-	pump (800);
-
-	shells1 = read_int (r_cl + s_stats + CL_SHELLS * 4);
-	ammo1 = read_int (r_cl + s_stats + CL_AMMO * 4);
-
-	check ("click reaches the game", held && released);
-	check ("click fires", shells1 < shells0 || ammo1 < ammo0);
-
-	// a held button must keep firing
-	mouse (MOUSEEVENTF_LEFTDOWN);
-	held = watch_attack (r_attack + KBUTTON_STATE, 2500, 1);
-	mouse (MOUSEEVENTF_LEFTUP);
-	released = watch_attack (r_attack + KBUTTON_STATE, 500, 0);
-	pump (600);
-
-	shells2 = read_int (r_cl + s_stats + CL_SHELLS * 4);
-
-	check ("held button stays down", held);
-	check ("button release reaches the game", released);
-	check ("holding keeps firing", shells2 <= shells1 - 2);
 
 	close_game ();
 

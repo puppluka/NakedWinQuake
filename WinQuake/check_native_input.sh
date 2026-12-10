@@ -2,10 +2,10 @@
 #
 # Drives the real mouse against the native build and reports PASS or FAIL:
 # the view turns with the pointer, it looks up and down, and the buttons fire
-# and hold.
+# and hold. The checks run twice: in a window and in borderless fullscreen.
 #
-# The game window comes to the front and the pointer moves for about 30
-# seconds. Do not use the mouse while it runs.
+# The game window comes to the front and the pointer moves for about a
+# minute. Do not use the mouse while it runs.
 #
 # The game needs an id1 folder with pak0.pak. Point QUAKE_DATA at the folder
 # that holds pak0.pak, or at the folder above id1:
@@ -153,7 +153,7 @@ add_sym () {
 	printf '%s=%x\n' "$1" $((0x$addr - 0x$IMAGE_BASE)) >> "$SYMS"
 }
 
-for s in cl cls key_dest in_attack in_mlook mouseactive mouse_x mouse_y; do
+for s in cl cls key_dest in_attack in_mlook mouseactive; do
 	add_sym "$s"
 done
 
@@ -213,7 +213,7 @@ for f in "$ID1"/*.[Pp][Aa][Kk]; do
 	[ -f "$f" ] && cp "$f" "$RUN/id1/"
 done
 
-echo "native input check: pointer moves for about 30 seconds"
+echo "native input check: windowed and borderless fullscreen, about a minute"
 OUT=$("$TMP/probe.exe" "$RUN/winquake.exe" "$RUN" "$SYMS" \
 	"$STATS_OFF" "$VIEW_OFF" 2>&1)
 rc=$?
