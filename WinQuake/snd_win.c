@@ -188,7 +188,6 @@ sndinitstat SNDDMA_InitDirect (void)
 	DSCAPS			dscaps;
 	WAVEFORMATEX	format, pformat; 
 	HRESULT			hresult;
-	int				reps;
 
 	memset ((void *)&sn, 0, sizeof (sn));
 
@@ -365,38 +364,23 @@ sndinitstat SNDDMA_InitDirect (void)
 	
 	gSndBufSize = dsbcaps.dwBufferBytes;
 
-// initialize the buffer
-	reps = 0;
-
-	while ((hresult = pDSBuf->lpVtbl->Lock(pDSBuf, 0, gSndBufSize, (LPVOID *)&lpData, &dwSize, NULL, NULL, 0)) != DS_OK)
-	{
-		if (hresult != DSERR_BUFFERLOST)
-		{
-			Con_SafePrintf ("SNDDMA_InitDirect: DS::Lock Sound Buffer Failed\n");
-			FreeSound ();
-			return SIS_FAILURE;
-		}
-
-		if (++reps > 10000)
-		{
-			Con_SafePrintf ("SNDDMA_InitDirect: DS: couldn't restore buffer\n");
-			FreeSound ();
-			return SIS_FAILURE;
-		}
-
-	}
-
-	memset(lpData, 0, dwSize);
-//		lpData[4] = lpData[5] = 0x7f;	// force a pop for debugging
-
-	pDSBuf->lpVtbl->Unlock(pDSBuf, lpData, dwSize, NULL, 0);
-
-	/* we don't want anyone to access the buffer directly w/o locking it first. */
-	lpData = NULL; 
-
+// the mixer writes straight into the sound buffer, so this driver keeps
+// the lock for the whole run: the pointer stays valid until the buffer is
+// lost or the game exits
 	pDSBuf->lpVtbl->Stop(pDSBuf);
 	pDSBuf->lpVtbl->GetCurrentPosition(pDSBuf, &mmstarttime.u.sample, &dwWrite);
 	pDSBuf->lpVtbl->Play(pDSBuf, 0, 0, DSBPLAY_LOOPING);
+
+	if (DS_OK != pDSBuf->lpVtbl->Lock(pDSBuf, 0, gSndBufSize, (LPVOID *)&lpData, &dwSize, NULL, NULL, 0))
+	{
+		Con_SafePrintf ("SNDDMA_InitDirect: DS::Lock Sound Buffer Failed\n");
+		FreeSound ();
+		return SIS_FAILURE;
+	}
+
+	memset(lpData, 0, dwSize);
+//	lpData[4] = lpData[5] = 0x7f;	// force a pop for debugging
+
 
 	shm->soundalive = true;
 	shm->splitbuffer = false;
