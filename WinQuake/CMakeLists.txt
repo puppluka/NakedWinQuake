@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.10)
-project(NakedWinQuake VERSION 1.0.9 LANGUAGES C)
+project(NakedWinQuake VERSION 1.0.9 LANGUAGES C ASM)
 
 # Keep this legacy C code on a supported language version even with modern
 # compilers whose default mode is C23 (where true/false are keywords).
@@ -369,6 +369,11 @@ endif()
 
 # Windows-specific: Add resources and GUI subsystem
 if(WIN32)
+    # Native Windows build: sound and DirectInput libraries
+    if(NOT USE_SDL3 AND NOT BUILD_NULL)
+        target_link_libraries(winquake PRIVATE winmm dxguid)
+    endif()
+
     # Add icon resource if available
     if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/winquake.rc")
         target_sources(winquake PRIVATE winquake.rc)
