@@ -241,6 +241,8 @@ set(DOS_SOURCES
     net_dos.c
     net_ipx.c
     net_ipx.h
+    net_mp.c
+    net_mp.h
     net_ser.c
     net_ser.h
     snd_dos.c
@@ -258,8 +260,6 @@ set(DOS_SOURCES
 set(WIN_SOURCES
     conproc.c
     in_win.c
-    net_mp.c
-    net_mp.h
     net_win.c
     net_wins.c
     net_wins.h
