@@ -1,0 +1,2 @@
+# Keep the shell script's LF endings so it still runs in Git Bash after a clone.
+WinQuake/check_platform_builds.sh text eol=lf
