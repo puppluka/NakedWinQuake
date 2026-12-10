@@ -134,7 +134,7 @@ Cvar_SetValue
 */
 void Cvar_SetValue (char *var_name, float value)
 {
-	char	val[32];
+	char	val[48];		// holds any float with "%f"
 	
 	snprintf (val, sizeof(val), "%f",value);
 	Cvar_Set (var_name, val);

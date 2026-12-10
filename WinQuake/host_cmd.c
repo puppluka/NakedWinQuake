@@ -1080,9 +1080,9 @@ void Host_Say(qboolean teamonly)
 
 // turn on color set 1
 	if (!fromServer)
-		snprintf (text, sizeof(text), "%c%s: ", 1, save->name);
+		snprintf (text, sizeof(text) - 2, "%c%s: ", 1, save->name);
 	else
-		snprintf (text, sizeof(text), "%c<%s> ", 1, hostname.string);
+		snprintf (text, sizeof(text) - 2, "%c<%s> ", 1, hostname.string);
 
 	j = sizeof(text) - 2 - Q_strlen(text);  // -2 for /n and null terminator
 	if (j < 0)
