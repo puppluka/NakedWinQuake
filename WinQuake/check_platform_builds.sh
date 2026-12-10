@@ -76,11 +76,8 @@ drives () {
 # any drive, and the program is sometimes on the PATH.
 find_vswhere () {
 	local p drv
-	for p in "${VSWHERE:-}" \
-		/c/Program\ Files\ \(x86\)/Microsoft\ Visual\ Studio/Installer/vswhere.exe \
-		/c/Program\ Files/Microsoft\ Visual\ Studio/Installer/vswhere.exe; do
-		[ -n "$p" ] && [ -f "$p" ] && { printf '%s\n' "$p"; return 0; }
-	done
+	p="${VSWHERE:-}"
+	[ -n "$p" ] && [ -f "$p" ] && { printf '%s\n' "$p"; return 0; }
 	for drv in $(drives); do
 		for p in "$drv"/Program\ Files*/Microsoft\ Visual\ Studio/Installer/vswhere.exe; do
 			[ -f "$p" ] && { printf '%s\n' "$p"; return 0; }
@@ -105,7 +102,7 @@ find_vcvars () {
 				"$drv"/Program\ Files*/Microsoft\ Visual\ Studio/*/*/VC/Auxiliary/Build/vcvars32.bat; do
 				[ -f "$p" ] && printf '%s\n' "$p"
 			done
-		done | sort -t/ -k5,5V -k1,1
+		done | sort -t/ -k5,5V
 	)
 	[ -n "$list" ] || return 1
 	printf '%s\n' "$list" | tail -n 1
@@ -131,7 +128,7 @@ if [ -n "$VCVARS" ] && [ "$HAVE_CYGPATH" -eq 1 ]; then
 	run_cl () {
 		cat > "$TMP/msvc.cmd" <<EOF
 @echo off
-		call "$(cygpath -w "$VCVARS")" >nul
+call "$(cygpath -w "$VCVARS")" >nul
 cd /d $(cygpath -w "$SRC")
 cl /c /nologo /W0 /DWIN32 /D_WINDOWS /D_CRT_SECURE_NO_WARNINGS /I. $1 /Fo"$(cygpath -w "$TMP/out.obj")"
 EOF
@@ -164,14 +161,12 @@ find_msys_gcc () {
 			[ -x "$p" ] && { printf '%s\n' "$p"; return 0; }
 		done
 	done
-	if [ -n "${MSYSTEM:-}" ] && [ -x /usr/bin/gcc.exe ] && [ -x /usr/bin/bash.exe ]; then
+	# A shell from MSYS2 itself has gcc and bash in /usr/bin. Git Bash sets
+	# MSYSTEM to MINGW64, so only the MSYS2 shell passes this test.
+	if [ "${MSYSTEM:-}" = MSYS ] && [ -x /usr/bin/gcc.exe ] && [ -x /usr/bin/bash.exe ]; then
 		printf '%s\n' /usr/bin/gcc.exe
 		return 0
 	fi
-	p=$(command -v gcc 2>/dev/null || true)
-	case $p in
-	*/usr/bin/gcc.exe) [ -x "${p%gcc.exe}bash.exe" ] && { printf '%s\n' "$p"; return 0; } ;;
-	esac
 	return 1
 }
 
