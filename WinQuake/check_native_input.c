@@ -1,13 +1,15 @@
-// check_native_input.c -- drives the real mouse against a running native
-// build and reports PASS or FAIL for each input check. The checks run once in
-// a window and once in borderless fullscreen.
+// check_native_input.c -- drives the real mouse and keyboard against a
+// running native build and reports PASS or FAIL for each check. The checks
+// run once in a window and once in borderless fullscreen.
 //
 // Start it from check_native_input.sh. It needs the addresses of a few game
-// globals, so it can read the view angles, the button state and the ammo.
+// globals and a few struct offsets, so it can read the view angles, the
+// button state, the ammo and the player position.
 //
-// usage: check_native_input <exe> <workdir> <symbols> <stats off> <view off>
+// usage: check_native_input <exe> <workdir> <symbols> <offsets>
 //
-// The symbols file has one "name=hex rva" line per global.
+// Each file has one "name=value" line. The symbols file holds hex addresses
+// as "name=0x1234", the offsets file holds decimal byte offsets.
 #include <windows.h>
 #include <tlhelp32.h>
 #include <stdio.h>
@@ -15,7 +17,7 @@
 #include <string.h>
 #include <math.h>
 
-#define MAX_SYMS	16
+#define MAX_PAIRS	16
 #define CL_AMMO		3		// STAT_AMMO
 #define CL_SHELLS	6		// STAT_SHELLS
 #define KBUTTON_STATE	8	// offset of .state in kbutton_t
@@ -23,11 +25,13 @@
 typedef struct
 {
 	char	name[32];
-	int		rva;
-} sym_t;
+	int		value;
+} pair_t;
 
-static sym_t	syms[MAX_SYMS];
+static pair_t	syms[MAX_PAIRS];
 static int		nsyms;
+static pair_t	ofs[MAX_PAIRS];
+static int		nofs;
 static HWND		game;
 static HANDLE	proc;
 static DWORD	pid;
@@ -35,8 +39,9 @@ static HMODULE	base;
 static int		passed, failed;
 
 static const char	*mode = "windowed";
-static int			s_stats, s_view;
-static int			r_cl, r_cls, r_dest, r_attack, r_mlook, r_active;
+static int			r_cl, r_cls, r_dest, r_attack, r_mlook, r_forward;
+static int			r_active, r_entities;
+static int			o_stats, o_view, o_viewentity, o_entity_size, o_entity_origin;
 
 static void pass (const char *name)
 {
@@ -62,7 +67,7 @@ static void check (const char *name, int ok)
 		failed++;
 }
 
-static int load_symbols (const char *path)
+static int load_pairs (const char *path, pair_t *list, int *count, int max)
 {
 	FILE	*f = fopen (path, "r");
 	char	line[128];
@@ -70,31 +75,31 @@ static int load_symbols (const char *path)
 	if (!f)
 		return 0;
 
-	while (fgets (line, sizeof (line), f) && nsyms < MAX_SYMS)
+	while (fgets (line, sizeof (line), f) && *count < max)
 	{
 		char	name[32];
-		unsigned rva;
+		int		value;
 
-		if (sscanf (line, "%31[^=]=%x", name, &rva) == 2)
+		if (sscanf (line, "%31[^=]=%i", name, &value) == 2)
 		{
-			strncpy (syms[nsyms].name, name, sizeof (syms[nsyms].name) - 1);
-			syms[nsyms].name[sizeof (syms[nsyms].name) - 1] = 0;
-			syms[nsyms].rva = (int)rva;
-			nsyms++;
+			strncpy (list[*count].name, name, sizeof (list[0].name) - 1);
+			list[*count].name[sizeof (list[0].name) - 1] = 0;
+			list[*count].value = value;
+			(*count)++;
 		}
 	}
 
 	fclose (f);
-	return nsyms > 0;
+	return *count > 0;
 }
 
-static int sym (const char *name)
+static int pair (pair_t *list, int count, const char *name)
 {
 	int i;
 
-	for (i = 0; i < nsyms; i++)
-		if (!strcmp (syms[i].name, name))
-			return syms[i].rva;
+	for (i = 0; i < count; i++)
+		if (!strcmp (list[i].name, name))
+			return list[i].value;
 
 	return -1;
 }
@@ -121,12 +126,25 @@ static float read_float (int rva)
 
 static float read_pitch (void)
 {
-	return read_float (r_cl + s_view);
+	return read_float (r_cl + o_view);
 }
 
 static float read_yaw (void)
 {
-	return read_float (r_cl + s_view + 4);
+	return read_float (r_cl + o_view + 4);
+}
+
+static int read_origin (float *origin)
+{
+	int		ent = read_int (r_cl + o_viewentity);
+	SIZE_T	n = 0;
+
+	if (ent < 0 || ent > 4096)
+		return 0;
+
+	return ReadProcessMemory (proc,
+		(BYTE *)base + r_entities + ent * o_entity_size + o_entity_origin,
+		origin, 12, &n) && n == 12;
 }
 
 static void pump (int ms)
@@ -151,7 +169,7 @@ static HMODULE module_base (void)
 	MODULEENTRY32	me;
 	HMODULE			b = NULL;
 
-	snap = CreateToolhelp32Snapshot (TH32CS_SNAPMODULE, pid);
+	snap = CreateToolhelp32Snapshot (TH32CS_SNAPMODULE | TH32CS_SNAPMODULE32, pid);
 	if (snap == INVALID_HANDLE_VALUE)
 		return NULL;
 
@@ -200,6 +218,23 @@ static int force_foreground (void)
 	return GetForegroundWindow () == game;
 }
 
+// Wait until the game pulls the pointer back to the middle, which it does
+// after every move it reads.
+static void wait_center (POINT center, int ms)
+{
+	int i;
+
+	for (i = 0; i < ms / 10; i++)
+	{
+		POINT p;
+
+		GetCursorPos (&p);
+		if (abs (p.x - center.x) < 2 && abs (p.y - center.y) < 2)
+			return;
+		Sleep (10);
+	}
+}
+
 // One real pointer step from the middle of the picture and back.
 static void move (POINT center, int dx, int dy, int count)
 {
@@ -208,7 +243,7 @@ static void move (POINT center, int dx, int dy, int count)
 	for (i = 0; i < count; i++)
 	{
 		SetCursorPos (center.x + dx, center.y + dy);
-		pump (110);
+		wait_center (center, 500);
 	}
 }
 
@@ -220,6 +255,30 @@ static void mouse (DWORD flags)
 	in.type = INPUT_MOUSE;
 	in.mi.dwFlags = flags;
 	SendInput (1, &in, sizeof (in));
+}
+
+// Keys go out as scan codes: the game maps keys by scan code, and an event
+// that carries only a virtual key has no scan code for the game to read.
+static void key_event (BYTE scan, int extended, int up)
+{
+	INPUT in;
+
+	ZeroMemory (&in, sizeof (in));
+	in.type = INPUT_KEYBOARD;
+	in.ki.wScan = scan;
+	in.ki.dwFlags = KEYEVENTF_SCANCODE;
+	if (extended)
+		in.ki.dwFlags |= KEYEVENTF_EXTENDEDKEY;
+	if (up)
+		in.ki.dwFlags |= KEYEVENTF_KEYUP;
+	SendInput (1, &in, sizeof (in));
+}
+
+static void tap (BYTE scan, int extended)
+{
+	key_event (scan, extended, 0);
+	pump (60);
+	key_event (scan, extended, 1);
 }
 
 // A real Alt+Enter, the key the game uses for fullscreen.
@@ -263,8 +322,8 @@ static int set_fullscreen (int want)
 	return is_fullscreen () == want;
 }
 
-// True when the attack button is down at any time in the next ms milliseconds.
-static int watch_attack (int rva, int ms, int want)
+// True when the button at rva is down at any time in the next ms milliseconds.
+static int watch_button (int rva, int ms, int want)
 {
 	DWORD	start = GetTickCount ();
 	int		seen = 0;
@@ -293,8 +352,56 @@ static void level_view (POINT center)
 			break;
 
 		SetCursorPos (center.x, center.y + (pitch > 0 ? -150 : 150));
-		pump (110);
+		wait_center (center, 500);
 	}
+}
+
+// The console key and the forward key, with real key presses.
+static void key_checks (void)
+{
+	float	before[3], after[3];
+	float	dx, dy, dz, dist;
+	int		held;
+
+	tap (0x29, 0);	// the backquote key
+	pump (500);
+	check ("console key opens the console", read_int (r_dest) == 1);
+
+	tap (0x29, 0);
+	pump (500);
+	check ("console key closes the console", read_int (r_dest) == 0);
+
+	if (read_int (r_dest) != 0)
+		return;
+
+	// hold forward for a moment and watch the player move
+	if (!read_origin (before))
+	{
+		fail ("read the player position");
+		return;
+	}
+
+	key_event (0x48, 1, 0);	// the up arrow, bound to forward
+	held = watch_button (r_forward + KBUTTON_STATE, 800, 1);
+	key_event (0x48, 1, 1);
+	pump (400);
+
+	if (!read_origin (after))
+	{
+		fail ("read the player position");
+		return;
+	}
+
+	dx = after[0] - before[0];
+	dy = after[1] - before[1];
+	dz = after[2] - before[2];
+	dist = sqrtf (dx*dx + dy*dy + dz*dz);
+
+	printf ("info: %s forward moved %.1f units\n", mode, dist);
+	fflush (stdout);
+
+	check ("forward key reaches the game", held);
+	check ("forward key moves the player", dist > 10);
 }
 
 static int run_checks (void)
@@ -357,33 +464,35 @@ static int run_checks (void)
 	fflush (stdout);
 
 	// one real click must fire one shell
-	shells0 = read_int (r_cl + s_stats + CL_SHELLS * 4);
-	ammo0 = read_int (r_cl + s_stats + CL_AMMO * 4);
+	shells0 = read_int (r_cl + o_stats + CL_SHELLS * 4);
+	ammo0 = read_int (r_cl + o_stats + CL_AMMO * 4);
 
 	mouse (MOUSEEVENTF_LEFTDOWN);
-	held = watch_attack (r_attack + KBUTTON_STATE, 80, 1);
+	held = watch_button (r_attack + KBUTTON_STATE, 80, 1);
 	mouse (MOUSEEVENTF_LEFTUP);
-	released = watch_attack (r_attack + KBUTTON_STATE, 500, 0);
+	released = watch_button (r_attack + KBUTTON_STATE, 500, 0);
 	pump (800);
 
-	shells1 = read_int (r_cl + s_stats + CL_SHELLS * 4);
-	ammo1 = read_int (r_cl + s_stats + CL_AMMO * 4);
+	shells1 = read_int (r_cl + o_stats + CL_SHELLS * 4);
+	ammo1 = read_int (r_cl + o_stats + CL_AMMO * 4);
 
 	check ("click reaches the game", held && released);
 	check ("click fires", shells1 < shells0 || ammo1 < ammo0);
 
 	// a held button must keep firing
 	mouse (MOUSEEVENTF_LEFTDOWN);
-	held = watch_attack (r_attack + KBUTTON_STATE, 2500, 1);
+	held = watch_button (r_attack + KBUTTON_STATE, 2500, 1);
 	mouse (MOUSEEVENTF_LEFTUP);
-	released = watch_attack (r_attack + KBUTTON_STATE, 500, 0);
+	released = watch_button (r_attack + KBUTTON_STATE, 500, 0);
 	pump (600);
 
-	shells2 = read_int (r_cl + s_stats + CL_SHELLS * 4);
+	shells2 = read_int (r_cl + o_stats + CL_SHELLS * 4);
 
 	check ("held button stays down", held);
 	check ("button release reaches the game", released);
 	check ("holding keeps firing", shells2 <= shells1 - 2);
+
+	key_checks ();
 
 	return 1;
 }
@@ -404,40 +513,41 @@ int main (int argc, char **argv)
 	int					i, settled = 0;
 	float				yaw0;
 
-	if (argc < 6)
+	if (argc < 5)
 	{
-		printf ("usage: %s <exe> <workdir> <symbols> <stats off> <view off>\n", argv[0]);
+		printf ("usage: %s <exe> <workdir> <symbols> <offsets>\n", argv[0]);
 		return 2;
 	}
 
-	s_stats = atoi (argv[4]);
-	s_view = atoi (argv[5]);
-
-	if (s_stats <= 0 || s_view <= 0)
+	if (!load_pairs (argv[3], syms, &nsyms, MAX_PAIRS) ||
+		!load_pairs (argv[4], ofs, &nofs, MAX_PAIRS))
 	{
-		fail ("client state offsets");
+		fail ("symbols and offsets files");
 		printf ("0 passed, 1 failed\n");
 		return 1;
 	}
 
-	if (!load_symbols (argv[3]))
-	{
-		fail ("symbols file");
-		printf ("0 passed, 1 failed\n");
-		return 1;
-	}
+	r_cl = pair (syms, nsyms, "cl");
+	r_cls = pair (syms, nsyms, "cls");
+	r_dest = pair (syms, nsyms, "key_dest");
+	r_attack = pair (syms, nsyms, "in_attack");
+	r_mlook = pair (syms, nsyms, "in_mlook");
+	r_forward = pair (syms, nsyms, "in_forward");
+	r_active = pair (syms, nsyms, "mouseactive");
+	r_entities = pair (syms, nsyms, "cl_entities");
 
-	r_cl = sym ("cl");
-	r_cls = sym ("cls");
-	r_dest = sym ("key_dest");
-	r_attack = sym ("in_attack");
-	r_mlook = sym ("in_mlook");
-	r_active = sym ("mouseactive");
+	o_stats = pair (ofs, nofs, "stats");
+	o_view = pair (ofs, nofs, "viewangles");
+	o_viewentity = pair (ofs, nofs, "viewentity");
+	o_entity_size = pair (ofs, nofs, "entity_size");
+	o_entity_origin = pair (ofs, nofs, "entity_origin");
 
-	if (r_cl < 0 || r_cls < 0 || r_dest < 0 || r_attack < 0 ||
-		r_mlook < 0 || r_active < 0)
+	if (r_cl < 0 || r_cls < 0 || r_dest < 0 || r_attack < 0 || r_mlook < 0 ||
+		r_forward < 0 || r_active < 0 || r_entities < 0 ||
+		o_stats < 0 || o_view < 0 || o_viewentity < 0 ||
+		o_entity_size <= 0 || o_entity_origin < 0)
 	{
-		fail ("symbols found");
+		fail ("symbols and offsets found");
 		printf ("0 passed, 1 failed\n");
 		return 1;
 	}
@@ -473,7 +583,14 @@ int main (int argc, char **argv)
 		return 1;
 	}
 
-	base = module_base ();
+	// the snapshot can come back empty while the game is still starting
+	for (i = 0; i < 20 && !base; i++)
+	{
+		base = module_base ();
+		if (!base)
+			Sleep (100);
+	}
+
 	if (!base)
 	{
 		fail ("game memory");

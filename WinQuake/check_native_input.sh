@@ -1,11 +1,12 @@
 #!/usr/bin/env bash
 #
-# Drives the real mouse against the native build and reports PASS or FAIL:
-# the view turns with the pointer, it looks up and down, and the buttons fire
-# and hold. The checks run twice: in a window and in borderless fullscreen.
+# Drives the real mouse and keyboard against the native build and reports
+# PASS or FAIL: the view turns with the pointer, it looks up and down, the
+# buttons fire and hold, and the console and forward keys work. The checks run
+# twice: in a window and in borderless fullscreen.
 #
-# The game window comes to the front and the pointer moves for about a
-# minute. Do not use the mouse while it runs.
+# The game window comes to the front and takes the mouse and keyboard for
+# about a minute and a half. Do not type or use the mouse while it runs.
 #
 # The game needs an id1 folder with pak0.pak. Point QUAKE_DATA at the folder
 # that holds pak0.pak, or at the folder above id1:
@@ -150,10 +151,10 @@ add_sym () {
 		SYMS_OK=0
 		return 0
 	fi
-	printf '%s=%x\n' "$1" $((0x$addr - 0x$IMAGE_BASE)) >> "$SYMS"
+	printf '%s=0x%x\n' "$1" $((0x$addr - 0x$IMAGE_BASE)) >> "$SYMS"
 }
 
-for s in cl cls key_dest in_attack in_mlook mouseactive; do
+for s in cl cls key_dest in_attack in_mlook in_forward mouseactive cl_entities; do
 	add_sym "$s"
 done
 
@@ -164,22 +165,27 @@ if [ "$SYMS_OK" -ne 1 ]; then
 fi
 
 # ---------------------------------------------------------------- offsets
-# The two places inside client_state_t the check reads. Ask the compiler that
-# built the game, so a struct change shows up here and not as a wrong number.
+# The places inside the client state and the entity the check reads. Ask the
+# compiler that built the game, so a struct change shows up here and not as a
+# wrong number.
 cat > "$TMP/offsets.c" <<'EOF'
 #include "quakedef.h"
 #include <stdio.h>
 #include <stddef.h>
 int main (void)
 {
-	printf ("%zu %zu\n", offsetof (client_state_t, stats),
-		offsetof (client_state_t, viewangles));
+	printf ("stats=%zu\n", offsetof (client_state_t, stats));
+	printf ("viewangles=%zu\n", offsetof (client_state_t, viewangles));
+	printf ("viewentity=%zu\n", offsetof (client_state_t, viewentity));
+	printf ("entity_size=%zu\n", sizeof (entity_t));
+	printf ("entity_origin=%zu\n", offsetof (entity_t, origin));
 	return 0;
 }
 EOF
 
 if ! "$GCC" -std=gnu11 -I"$SRC" -o "$TMP/offsets.exe" "$TMP/offsets.c" \
-	> "$TMP/offsets.log" 2>&1; then
+	> "$TMP/offsets.log" 2>&1 ||
+	! "$TMP/offsets.exe" > "$TMP/offsets.txt"; then
 	echo "FAIL  read the client state offsets"
 	head -5 "$TMP/offsets.log"
 	echo
@@ -187,8 +193,7 @@ if ! "$GCC" -std=gnu11 -I"$SRC" -o "$TMP/offsets.exe" "$TMP/offsets.c" \
 	exit 1
 fi
 
-read -r STATS_OFF VIEW_OFF < <("$TMP/offsets.exe")
-if [ -z "${STATS_OFF:-}" ] || [ -z "${VIEW_OFF:-}" ]; then
+if [ ! -s "$TMP/offsets.txt" ]; then
 	echo "FAIL  read the client state offsets"
 	echo
 	echo "0 passed, 1 failed, $skips skipped"
@@ -213,9 +218,9 @@ for f in "$ID1"/*.[Pp][Aa][Kk]; do
 	[ -f "$f" ] && cp "$f" "$RUN/id1/"
 done
 
-echo "native input check: windowed and borderless fullscreen, about a minute"
+echo "native input check: windowed and borderless fullscreen, about a minute and a half"
 OUT=$("$TMP/probe.exe" "$RUN/winquake.exe" "$RUN" "$SYMS" \
-	"$STATS_OFF" "$VIEW_OFF" 2>&1)
+	"$TMP/offsets.txt" 2>&1)
 rc=$?
 # the probe has its own summary; the script prints one with the skip count
 OUT=$(printf '%s\n' "$OUT" | grep -v '^[0-9]* passed, [0-9]* failed')
