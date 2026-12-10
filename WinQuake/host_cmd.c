@@ -1080,11 +1080,13 @@ void Host_Say(qboolean teamonly)
 
 // turn on color set 1
 	if (!fromServer)
-		sprintf (text, "%c%s: ", 1, save->name);
+		snprintf (text, sizeof(text), "%c%s: ", 1, save->name);
 	else
-		sprintf (text, "%c<%s> ", 1, hostname.string);
+		snprintf (text, sizeof(text), "%c<%s> ", 1, hostname.string);
 
 	j = sizeof(text) - 2 - Q_strlen(text);  // -2 for /n and null terminator
+	if (j < 0)
+		j = 0;		// the name filled the buffer, so send no text
 	if (Q_strlen(p) > j)
 		p[j] = 0;
 
@@ -1149,6 +1151,8 @@ void Host_Tell_f(void)
 
 // check length & truncate if necessary
 	j = sizeof(text) - 2 - Q_strlen(text);  // -2 for /n and null terminator
+	if (j < 0)
+		j = 0;		// the name filled the buffer, so send no text
 	if (Q_strlen(p) > j)
 		p[j] = 0;
 

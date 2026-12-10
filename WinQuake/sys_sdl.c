@@ -152,7 +152,7 @@ void Sys_Warn(char* warning, ...)
 	char        string[1024];
 
 	va_start(argptr, warning);
-	vsprintf(string, warning, argptr);
+	vsnprintf(string, sizeof(string), warning, argptr);
 	va_end(argptr);
 	fprintf(stderr, "Warning: %s", string);
 }
@@ -322,7 +322,7 @@ void Sys_DebugLog(char* file, char* fmt, ...)
 	FILE* fp;
 
 	va_start(argptr, fmt);
-	vsprintf(data, fmt, argptr);
+	vsnprintf(data, sizeof(data), fmt, argptr);
 	va_end(argptr);
 	fp = fopen(file, "a");
 	fwrite(data, strlen(data), 1, fp);
