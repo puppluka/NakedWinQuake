@@ -22,6 +22,10 @@
 #define CL_SHELLS	6		// STAT_SHELLS
 #define KBUTTON_STATE	8	// offset of .state in kbutton_t
 
+#define SCAN_ESCAPE	0x01
+#define SCAN_BACKQUOTE	0x29
+#define SCAN_UPARROW	0x48
+
 typedef struct
 {
 	char	name[32];
@@ -269,6 +273,16 @@ static void wheel (int delta)
 	SendInput (1, &in, sizeof (in));
 }
 
+// One wheel notch must fire one shell.
+static int wheel_fires (int delta)
+{
+	int shells = read_int (r_cl + o_stats + CL_SHELLS * 4);
+
+	wheel (delta);
+	pump (700);
+	return read_int (r_cl + o_stats + CL_SHELLS * 4) < shells;
+}
+
 // Keys go out as scan codes: the game maps keys by scan code, and an event
 // that carries only a virtual key has no scan code for the game to read.
 static void key_event (BYTE scan, int extended, int up)
@@ -374,24 +388,24 @@ static void key_checks (void)
 {
 	float	before[3], after[3];
 	float	dx, dy, dz, dist;
-	int		held, shells;
+	int		held;
 
-	tap (0x29, 0);	// the backquote key
+	tap (SCAN_BACKQUOTE, 0);
 	pump (500);
 	check ("console key opens the console", read_int (r_dest) == 1);
 
-	tap (0x29, 0);
+	tap (SCAN_BACKQUOTE, 0);
 	pump (500);
 	check ("console key closes the console", read_int (r_dest) == 0);
 
 	if (read_int (r_dest) != 0)
 		return;
 
-	tap (0x01, 0);	// escape
+	tap (SCAN_ESCAPE, 0);
 	pump (500);
 	check ("escape opens the menu", read_int (r_dest) == 3);
 
-	tap (0x01, 0);
+	tap (SCAN_ESCAPE, 0);
 	pump (500);
 	check ("escape closes the menu", read_int (r_dest) == 0);
 
@@ -405,9 +419,9 @@ static void key_checks (void)
 		return;
 	}
 
-	key_event (0x48, 1, 0);	// the up arrow, bound to forward
+	key_event (SCAN_UPARROW, 1, 0);	// bound to forward
 	held = watch_button (r_forward + KBUTTON_STATE, 800, 1);
-	key_event (0x48, 1, 1);
+	key_event (SCAN_UPARROW, 1, 1);
 	pump (400);
 
 	if (!read_origin (after))
@@ -428,15 +442,8 @@ static void key_checks (void)
 	check ("forward key moves the player", dist > 10);
 
 	// the wheel is bound to fire in the run folder's config.cfg
-	shells = read_int (r_cl + o_stats + CL_SHELLS * 4);
-	wheel (WHEEL_DELTA);
-	pump (700);
-	check ("wheel up fires", read_int (r_cl + o_stats + CL_SHELLS * 4) < shells);
-
-	shells = read_int (r_cl + o_stats + CL_SHELLS * 4);
-	wheel (-WHEEL_DELTA);
-	pump (700);
-	check ("wheel down fires", read_int (r_cl + o_stats + CL_SHELLS * 4) < shells);
+	check ("wheel up fires", wheel_fires (WHEEL_DELTA));
+	check ("wheel down fires", wheel_fires (-WHEEL_DELTA));
 }
 
 static int run_checks (void)
