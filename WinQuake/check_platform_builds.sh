@@ -2,10 +2,9 @@
 #
 # Compile checks for the files that the CMake NULL and SDL builds never touch.
 #
-#   sys_wind.c   Microsoft C from Visual Studio 2022
-#   sys_linux.c  the MSYS2 gcc (a POSIX layer, not a real Linux libc)
-#   DOS files    MinGW gcc with the DJGPP 2.05 headers
-#   in_win.c     MinGW gcc with the Windows headers
+#   Windows files  Microsoft C from Visual Studio 2022
+#   sys_linux.c    the MSYS2 gcc (a POSIX layer, not a real Linux libc)
+#   DOS files      MinGW gcc with the DJGPP 2.05 headers
 #
 # Each tool is optional. A missing tool prints SKIP and does not fail the run.
 # A file that does not compile prints FAIL with the first errors.
@@ -27,8 +26,12 @@ mkdir -p "$TMP"
 # Every C file in DOS_SOURCES. Most include dosisms.h, so a broken header shows
 # up here.
 DOS_FILES="cd_audio.c dos_v2.c in_dos.c mplib.c mplpc.c net_bw.c net_comx.c
-	net_dos.c net_ipx.c net_ser.c snd_dos.c snd_gus.c sys_dos.c vid_dos.c
-	vid_ext.c vid_vga.c vregset.c"
+	net_dos.c net_ipx.c net_mp.c net_ser.c snd_dos.c snd_gus.c sys_dos.c
+	vid_dos.c vid_ext.c vid_vga.c vregset.c"
+
+# Windows C files that this repo has. WIN_SOURCES also lists cd_win.c,
+# snd_win.c, sys_win.c and vid_win.c, which are not in the repo.
+WIN_FILES="conproc.c in_win.c net_udp.c net_win.c net_wins.c net_wipx.c sys_wind.c"
 fails=0
 skips=0
 
@@ -120,25 +123,31 @@ HAVE_CYGPATH=0
 command -v cygpath >/dev/null 2>&1 && HAVE_CYGPATH=1
 
 if [ -n "$VCVARS" ] && [ "$HAVE_CYGPATH" -eq 1 ]; then
-	run_cl () {
-		cat > "$TMP/msvc.cmd" <<EOF
+	# %1 is the source file. cl can print errors and still exit 0, so the log
+	# decides the result as well.
+	cat > "$TMP/msvc.cmd" <<EOF
 @echo off
 call "$(cygpath -w "$VCVARS")" >nul
 cd /d $(cygpath -w "$SRC")
-cl /c /nologo /W0 /DWIN32 /D_WINDOWS /D_CRT_SECURE_NO_WARNINGS /I. $1 /Fo"$(cygpath -w "$TMP/out.obj")"
+cl /c /nologo /W0 /DWIN32 /D_WINDOWS /D_CRT_SECURE_NO_WARNINGS /I. %1 /Fo"$(cygpath -w "$TMP/out.obj")"
 EOF
-		cmd //c "$(cygpath -w "$TMP/msvc.cmd")" > "$TMP/msvc.log" 2>&1
+	run_cl () {
+		cmd //c "$(cygpath -w "$TMP/msvc.cmd")" "$1" \
+			> "$TMP/$1.msvc.log" 2>&1 || return 1
+		! grep -qE "error|fatal" "$TMP/$1.msvc.log"
 	}
-	if run_cl sys_wind.c && ! grep -qE "error|fatal" "$TMP/msvc.log"; then
-		pass "sys_wind.c (MSVC)"
-	else
-		fail "sys_wind.c (MSVC)"
-		grep -E "error|fatal" "$TMP/msvc.log" | head -5
-	fi
+	for f in $WIN_FILES; do
+		if run_cl "$f" "$TMP/$f.msvc.log"; then
+			pass "$f (MSVC)"
+		else
+			fail "$f (MSVC)"
+			grep -E "error|fatal" "$TMP/$f.msvc.log" | head -5
+		fi
+	done
 elif [ -n "$VCVARS" ]; then
-	skip "sys_wind.c (no cygpath)"
+	for f in $WIN_FILES; do skip "$f (no cygpath)"; done
 else
-	skip "sys_wind.c (MSVC not found)"
+	for f in $WIN_FILES; do skip "$f (MSVC not found)"; done
 fi
 
 # ---------------------------------------------------------------- MSYS2 gcc
@@ -211,13 +220,6 @@ else
 	done
 fi
 
-# in_win.c is Windows code with a Windows include of dosisms.h, so it needs the
-# Windows headers, not the DJGPP ones. It still catches a broken header.
-if [ -z "$GCC" ]; then
-	skip "in_win.c (no gcc)"
-else
-	check "in_win.c (MinGW)" "$TMP/in_win.c.log" "$GCC" -std=gnu11 -fsyntax-only -I. in_win.c
-fi
 
 echo
 echo "$fails failed, $skips skipped"
