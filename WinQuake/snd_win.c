@@ -78,8 +78,6 @@ S_BlockSound
 */
 void S_BlockSound (void)
 {
-
-// DirectSound takes care of blocking itself
 	if (snd_iswave)
 	{
 		snd_blocked++;
@@ -88,6 +86,10 @@ void S_BlockSound (void)
 		{
 			waveOutReset (hWaveOut);
 		}
+	}
+	else if (dsound_init && pDSBuf)
+	{
+		pDSBuf->lpVtbl->Stop(pDSBuf);
 	}
 }
 
@@ -99,11 +101,13 @@ S_UnblockSound
 */
 void S_UnblockSound (void)
 {
-
-// DirectSound takes care of blocking itself
 	if (snd_iswave)
 	{
 		snd_blocked--;
+	}
+	else if (dsound_init && pDSBuf)
+	{
+		pDSBuf->lpVtbl->Play(pDSBuf, 0, 0, DSBPLAY_LOOPING);
 	}
 }
 
