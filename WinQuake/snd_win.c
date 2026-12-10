@@ -58,6 +58,7 @@ HWAVEOUT    hWaveOut;
 WAVEOUTCAPS	wavecaps;
 
 DWORD	gSndBufSize;
+static LPVOID	lpMixData;	// the mixer writes here; SNDDMA_Submit copies it to the device
 
 MMTIME		mmstarttime;
 
@@ -119,11 +120,13 @@ void FreeSound (void)
 	if (pDSBuf)
 	{
 		pDSBuf->lpVtbl->Stop(pDSBuf);
-
-		if (dsound_init && lpData)
-			pDSBuf->lpVtbl->Unlock(pDSBuf, lpData, gSndBufSize, NULL, 0);
-
 		pDSBuf->lpVtbl->Release(pDSBuf);
+	}
+
+	if (lpMixData)
+	{
+		GlobalFree (lpMixData);
+		lpMixData = NULL;
 	}
 
 // only release primary buffer if it's not also the mixing buffer we just released
@@ -368,11 +371,9 @@ sndinitstat SNDDMA_InitDirect (void)
 	
 	gSndBufSize = dsbcaps.dwBufferBytes;
 
-// the mixer writes straight into the sound buffer, so keep the lock for the
-// whole run; FreeSound releases it
-	pDSBuf->lpVtbl->Stop(pDSBuf);
-	pDSBuf->lpVtbl->GetCurrentPosition(pDSBuf, &mmstarttime.u.sample, &dwWrite);
-
+// clear the device buffer, then give the mixer its own buffer of the same
+// size; SNDDMA_Submit copies the samples across, so a buffer that the
+// device loses cannot crash the mixer
 	if (DS_OK != pDSBuf->lpVtbl->Lock(pDSBuf, 0, gSndBufSize, (LPVOID *)&lpData, &dwSize, NULL, NULL, 0))
 	{
 		Con_SafePrintf ("SNDDMA_InitDirect: DS::Lock Sound Buffer Failed\n");
@@ -381,8 +382,24 @@ sndinitstat SNDDMA_InitDirect (void)
 	}
 
 	memset (lpData, 0, gSndBufSize);
+	pDSBuf->lpVtbl->Unlock(pDSBuf, lpData, dwSize, NULL, 0);
+	lpData = NULL;
 
+	lpMixData = GlobalAlloc (GMEM_FIXED, gSndBufSize);
+
+	if (!lpMixData)
+	{
+		Con_SafePrintf ("SNDDMA_InitDirect: no memory for the mix buffer\n");
+		FreeSound ();
+		return SIS_FAILURE;
+	}
+
+	memset (lpMixData, 0, gSndBufSize);
+
+	pDSBuf->lpVtbl->Stop(pDSBuf);
+	pDSBuf->lpVtbl->GetCurrentPosition(pDSBuf, &mmstarttime.u.sample, &dwWrite);
 	pDSBuf->lpVtbl->Play(pDSBuf, 0, 0, DSBPLAY_LOOPING);
+
 
 
 	shm->soundalive = true;
@@ -390,7 +407,7 @@ sndinitstat SNDDMA_InitDirect (void)
 	shm->samples = gSndBufSize/(shm->samplebits/8);
 	shm->samplepos = 0;
 	shm->submission_chunk = 1;
-	shm->buffer = (unsigned char *) lpData;
+	shm->buffer = (unsigned char *) lpMixData;
 	sample16 = (shm->samplebits/8) - 1;
 
 	dsound_init = true;
@@ -628,7 +645,10 @@ int SNDDMA_GetDMAPos(void)
 	if (dsound_init) 
 	{
 		mmtime.wType = TIME_SAMPLES;
-		pDSBuf->lpVtbl->GetCurrentPosition(pDSBuf, &mmtime.u.sample, &dwWrite);
+
+		if (DS_OK != pDSBuf->lpVtbl->GetCurrentPosition(pDSBuf, &mmtime.u.sample, &dwWrite))
+			return 0;
+
 		s = mmtime.u.sample - mmstarttime.u.sample;
 	}
 	else if (wav_init)
@@ -655,6 +675,27 @@ void SNDDMA_Submit(void)
 {
 	LPWAVEHDR	h;
 	int			wResult;
+	DWORD		dwSize;
+
+	if (dsound_init)
+	{
+		if (DS_OK != pDSBuf->lpVtbl->Lock(pDSBuf, 0, gSndBufSize, (LPVOID *)&lpData, &dwSize, NULL, NULL, 0))
+		{
+			// lost, for example after a focus change or a device change:
+			// restore the buffer and start it again
+			if (DS_OK != pDSBuf->lpVtbl->Restore(pDSBuf))
+				return;
+
+			pDSBuf->lpVtbl->Play(pDSBuf, 0, 0, DSBPLAY_LOOPING);
+
+			if (DS_OK != pDSBuf->lpVtbl->Lock(pDSBuf, 0, gSndBufSize, (LPVOID *)&lpData, &dwSize, NULL, NULL, 0))
+				return;
+		}
+
+		memcpy (lpData, lpMixData, dwSize);
+		pDSBuf->lpVtbl->Unlock(pDSBuf, lpData, dwSize, NULL, 0);
+		return;
+	}
 
 	if (!wav_init)
 		return;
