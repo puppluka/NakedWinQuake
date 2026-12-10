@@ -58,7 +58,7 @@ HWAVEOUT    hWaveOut;
 WAVEOUTCAPS	wavecaps;
 
 DWORD	gSndBufSize;
-static LPVOID	lpMixData;	// the mixer writes here; SNDDMA_Submit copies it to the device
+static LPVOID	lpMixData;	// the mixer writes here, not in device memory
 
 MMTIME		mmstarttime;
 
@@ -360,9 +360,6 @@ sndinitstat SNDDMA_InitDirect (void)
 		Con_SafePrintf ("Using primary sound buffer\n");
 	}
 
-	// Make sure mixer is active
-	pDSBuf->lpVtbl->Play(pDSBuf, 0, 0, DSBPLAY_LOOPING);
-
 	if (snd_firsttime)
 		Con_SafePrintf("   %d channel(s)\n"
 		               "   %d bits/sample\n"
@@ -399,8 +396,6 @@ sndinitstat SNDDMA_InitDirect (void)
 	pDSBuf->lpVtbl->Stop(pDSBuf);
 	pDSBuf->lpVtbl->GetCurrentPosition(pDSBuf, &mmstarttime.u.sample, &dwWrite);
 	pDSBuf->lpVtbl->Play(pDSBuf, 0, 0, DSBPLAY_LOOPING);
-
-
 
 	shm->soundalive = true;
 	shm->splitbuffer = false;
