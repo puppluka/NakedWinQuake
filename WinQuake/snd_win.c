@@ -119,6 +119,10 @@ void FreeSound (void)
 	if (pDSBuf)
 	{
 		pDSBuf->lpVtbl->Stop(pDSBuf);
+
+		if (dsound_init && lpData)
+			pDSBuf->lpVtbl->Unlock(pDSBuf, lpData, gSndBufSize, NULL, 0);
+
 		pDSBuf->lpVtbl->Release(pDSBuf);
 	}
 
@@ -364,12 +368,10 @@ sndinitstat SNDDMA_InitDirect (void)
 	
 	gSndBufSize = dsbcaps.dwBufferBytes;
 
-// the mixer writes straight into the sound buffer, so this driver keeps
-// the lock for the whole run: the pointer stays valid until the buffer is
-// lost or the game exits
+// the mixer writes straight into the sound buffer, so keep the lock for the
+// whole run; FreeSound releases it
 	pDSBuf->lpVtbl->Stop(pDSBuf);
 	pDSBuf->lpVtbl->GetCurrentPosition(pDSBuf, &mmstarttime.u.sample, &dwWrite);
-	pDSBuf->lpVtbl->Play(pDSBuf, 0, 0, DSBPLAY_LOOPING);
 
 	if (DS_OK != pDSBuf->lpVtbl->Lock(pDSBuf, 0, gSndBufSize, (LPVOID *)&lpData, &dwSize, NULL, NULL, 0))
 	{
@@ -378,8 +380,9 @@ sndinitstat SNDDMA_InitDirect (void)
 		return SIS_FAILURE;
 	}
 
-	memset(lpData, 0, dwSize);
-//	lpData[4] = lpData[5] = 0x7f;	// force a pop for debugging
+	memset (lpData, 0, gSndBufSize);
+
+	pDSBuf->lpVtbl->Play(pDSBuf, 0, 0, DSBPLAY_LOOPING);
 
 
 	shm->soundalive = true;
