@@ -886,7 +886,6 @@ main
 int main (int c, char **v)
 {
 	double			time, oldtime, newtime;
-	extern void (*dos_error_func)(char *, ...);
 	static	char	cwd[1024];
 
 	printf ("Quake v%4.2f\n", VERSION);

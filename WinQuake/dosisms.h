@@ -86,6 +86,7 @@ void dos_registerintr(int intr, void (*handler)(void));
 void dos_restoreintr(int intr);
 
 int	dos_int86(int vec);
+int	dos_int386(int vec, regs_t *inregs, regs_t *outregs);
 
 void *dos_getmemory(int size);
 void dos_freememory(void *ptr);
@@ -95,6 +96,7 @@ void	dos_usleep(int usecs);
 int dos_getheapsize(void);
 
 extern regs_t regs;
+extern void (*dos_error_func)(char *msg, ...);
 
 #endif	// _DOSISMS_H_
 
