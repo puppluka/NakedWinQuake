@@ -49,6 +49,7 @@ static struct {
 static qboolean		vid_active;
 static int			vid_locked;
 static qboolean		vid_sound_quiet;
+static qboolean		vid_cursor_hidden;
 static qboolean		vid_fullscreen;
 static RECT			windowed_rect;
 static LONG			windowed_style;
@@ -135,6 +136,26 @@ static void UpdateSound (void)
 
 /*
 ================
+UpdateCursor
+
+Hides the pointer while the game window is active, and shows it again when
+the window loses focus or is minimized.  The window cursor is set, not the
+system cursor count, so other programs keep their own pointer.
+================
+*/
+static void UpdateCursor (void)
+{
+	qboolean	hide = (ActiveApp && !Minimized);
+
+	if (hide == vid_cursor_hidden)
+		return;
+
+	vid_cursor_hidden = hide;
+	SetCursor (hide ? NULL : LoadCursor (NULL, IDC_ARROW));
+}
+
+/*
+================
 AppActivate
 
 Stops sound and the mouse while the window is not active, then starts them
@@ -155,6 +176,8 @@ void AppActivate (BOOL fActive, BOOL minimize)
 		else
 			IN_DeactivateMouse ();
 	}
+
+	UpdateCursor ();
 
 	scr_fullupdate = 0;
 }
@@ -298,6 +321,7 @@ static LRESULT WINAPI WndProc (HWND hWnd, UINT msg, WPARAM wParam, LPARAM lParam
 	case WM_SIZE:
 		Minimized = (wParam == SIZE_MINIMIZED);
 		UpdateSound ();
+		UpdateCursor ();
 		break;
 
 	case WM_ACTIVATE:
@@ -374,8 +398,12 @@ static LRESULT WINAPI WndProc (HWND hWnd, UINT msg, WPARAM wParam, LPARAM lParam
 		return 0;
 
 	case WM_SETCURSOR:
-		if (!mouseinitialized)
+		// stop the arrow from coming back while the pointer is hidden
+		if (vid_cursor_hidden && LOWORD (lParam) == HTCLIENT)
+		{
+			SetCursor (NULL);
 			return TRUE;
+		}
 		break;
 	}
 
@@ -495,6 +523,7 @@ void VID_Init (unsigned char *palette)
 	vid_active = true;
 	UpdateWindowRect ();
 	VID_SetPalette (palette);
+	UpdateCursor ();
 }
 
 /*
@@ -505,6 +534,13 @@ VID_Shutdown
 void VID_Shutdown (void)
 {
 	vid_active = false;
+
+	// never leave the desktop without a pointer
+	if (vid_cursor_hidden)
+	{
+		vid_cursor_hidden = false;
+		SetCursor (LoadCursor (NULL, IDC_ARROW));
+	}
 
 	if (mainwindow)
 	{
