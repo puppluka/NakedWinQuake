@@ -29,8 +29,7 @@ DOS_FILES="cd_audio.c dos_v2.c in_dos.c mplib.c mplpc.c net_bw.c net_comx.c
 	net_dos.c net_ipx.c net_mp.c net_ser.c snd_dos.c snd_gus.c sys_dos.c
 	vid_dos.c vid_ext.c vid_vga.c vregset.c"
 
-# Windows C files that this repo has. WIN_SOURCES also lists cd_win.c,
-# snd_win.c, sys_win.c and vid_win.c, which are not in the repo.
+# The Windows C files in WIN_SOURCES.
 WIN_FILES="conproc.c in_win.c net_udp.c net_win.c net_wins.c net_wipx.c sys_wind.c"
 fails=0
 skips=0

@@ -256,7 +256,6 @@ set(DOS_SOURCES
 
 # Windows platform sources
 set(WIN_SOURCES
-    cd_win.c
     conproc.c
     in_win.c
     net_mp.c
@@ -267,11 +266,7 @@ set(WIN_SOURCES
     net_wipx.c
     net_wipx.h
     net_udp.h
-    snd_win.c
-    sys_win.c
-    sys_wina.S
     sys_wind.c
-    vid_win.c
 )
 
 # Linux platform sources
