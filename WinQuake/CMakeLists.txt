@@ -268,6 +268,7 @@ set(WIN_SOURCES
     snd_win.c
     sys_win.c
     sys_wina.S
+    vid_windib.c
 )
 
 # Linux platform sources
@@ -371,7 +372,7 @@ endif()
 if(WIN32)
     # Native Windows build: sound and DirectInput libraries
     if(NOT USE_SDL3 AND NOT BUILD_NULL)
-        target_link_libraries(winquake PRIVATE winmm dxguid)
+        target_link_libraries(winquake PRIVATE winmm dxguid gdi32)
     endif()
 
     # Add icon resource if available
@@ -379,8 +380,8 @@ if(WIN32)
         target_sources(winquake PRIVATE winquake.rc)
     endif()
     
-    # Set Windows subsystem
-    if(MSVC AND NOT BUILD_NULL)
+    # Set Windows subsystem; the native build starts at WinMain
+    if(NOT BUILD_NULL AND NOT USE_SDL3)
         set_target_properties(winquake PROPERTIES
             WIN32_EXECUTABLE TRUE
         )
