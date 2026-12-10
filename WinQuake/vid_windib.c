@@ -49,7 +49,6 @@ static struct {
 static qboolean		vid_active;
 static int			vid_locked;
 static qboolean		vid_sound_quiet;
-static qboolean		vid_cursor_hidden;
 static qboolean		vid_fullscreen;
 static RECT			windowed_rect;
 static LONG			windowed_style;
@@ -145,13 +144,7 @@ system cursor count, so other programs keep their own pointer.
 */
 static void UpdateCursor (void)
 {
-	qboolean	hide = (ActiveApp && !Minimized);
-
-	if (hide == vid_cursor_hidden)
-		return;
-
-	vid_cursor_hidden = hide;
-	SetCursor (hide ? NULL : LoadCursor (NULL, IDC_ARROW));
+	SetCursor ((ActiveApp && !Minimized) ? NULL : LoadCursor (NULL, IDC_ARROW));
 }
 
 /*
@@ -169,13 +162,12 @@ void AppActivate (BOOL fActive, BOOL minimize)
 
 	UpdateSound ();
 
-	if (mouseinitialized)
-	{
-		if (ActiveApp)
-			IN_ActivateMouse ();
-		else
-			IN_DeactivateMouse ();
-	}
+	// these keep the request even before the mouse is set up, because on
+	// Windows the mouse starts after the video
+	if (ActiveApp)
+		IN_ActivateMouse ();
+	else
+		IN_DeactivateMouse ();
 
 	UpdateCursor ();
 
@@ -399,7 +391,7 @@ static LRESULT WINAPI WndProc (HWND hWnd, UINT msg, WPARAM wParam, LPARAM lParam
 
 	case WM_SETCURSOR:
 		// stop the arrow from coming back while the pointer is hidden
-		if (vid_cursor_hidden && LOWORD (lParam) == HTCLIENT)
+		if (ActiveApp && !Minimized && LOWORD (lParam) == HTCLIENT)
 		{
 			SetCursor (NULL);
 			return TRUE;
@@ -534,13 +526,6 @@ VID_Shutdown
 void VID_Shutdown (void)
 {
 	vid_active = false;
-
-	// never leave the desktop without a pointer
-	if (vid_cursor_hidden)
-	{
-		vid_cursor_hidden = false;
-		SetCursor (LoadCursor (NULL, IDC_ARROW));
-	}
 
 	if (mainwindow)
 	{
