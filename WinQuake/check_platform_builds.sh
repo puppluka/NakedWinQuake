@@ -58,20 +58,20 @@ if [ -f "$VSWHERE" ]; then
 fi
 
 if [ -n "$VSDIR" ] && [ -f "$VSDIR/VC/Auxiliary/Build/vcvars32.bat" ]; then
-	cl() {
+	run_cl () {
 		cat > "$TMP/msvc.cmd" <<EOF
 @echo off
 call "$(cygpath -w "$VSDIR/VC/Auxiliary/Build/vcvars32.bat")" >nul
 cd /d $(cygpath -w "$SRC")
 cl /c /nologo /W0 /DWIN32 /D_WINDOWS /D_CRT_SECURE_NO_WARNINGS /I. $1 /Fo"$(cygpath -w "$TMP/out.obj")"
 EOF
-		cmd //c "$(cygpath -w "$TMP/msvc.cmd")" 2>&1
+		cmd //c "$(cygpath -w "$TMP/msvc.cmd")" > "$TMP/msvc.log" 2>&1
 	}
-	if cl sys_wind.c | grep -qE "error|fatal"; then
-		fail "sys_wind.c (MSVC)"
-		cl sys_wind.c | grep -E "error|fatal" | head -5
-	else
+	if run_cl sys_wind.c && ! grep -qE "error|fatal" "$TMP/msvc.log"; then
 		pass "sys_wind.c (MSVC)"
+	else
+		fail "sys_wind.c (MSVC)"
+		grep -E "error|fatal" "$TMP/msvc.log" | head -5
 	fi
 else
 	skip "sys_wind.c (MSVC not found)"
@@ -112,6 +112,8 @@ if [ -z "$GCC" ]; then
 elif [ ! -f "$HEADERS/dpmi.h" ]; then
 	for f in $DOS_FILES; do skip "$f (no DJGPP headers)"; done
 else
+	# The DJGPP headers must come first: sys_dos.c needs the DJGPP mkdir and
+	# signal names, not the MinGW ones.
 	for f in $DOS_FILES; do
 		if "$GCC" -m32 -std=gnu89 -Wno-implicit-function-declaration -fsyntax-only \
 			-I. -I"$STUB" -isystem "$HEADERS" "$f" > "$TMP/$f.log" 2>&1; then
