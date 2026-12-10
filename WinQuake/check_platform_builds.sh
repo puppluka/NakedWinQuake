@@ -236,6 +236,26 @@ else
 fi
 
 
+# The native build must also link as a whole: a missing symbol or a wrong
+# subsystem only shows up here.
+CMAKE=$(command -v cmake || true)
+NATIVE_CC=$GCC
+[ -f "$NATIVE_CC.exe" ] && NATIVE_CC="$NATIVE_CC.exe"
+link_native () {
+	rm -rf "$TMP/app"
+	"$CMAKE" -S . -B "$TMP/app" -G "MinGW Makefiles" -DUSE_SDL3=OFF \
+		-DCMAKE_C_COMPILER="$NATIVE_CC" &&
+	"$CMAKE" --build "$TMP/app" -j 4
+}
+
+if [ -z "$CMAKE" ]; then
+	skip "native link (no cmake)"
+elif [ -z "$GCC" ]; then
+	skip "native link (no gcc)"
+else
+	check "native link (MinGW, no SDL)" "$TMP/native.log" link_native
+fi
+
 echo
 echo "$fails failed, $skips skipped"
 [ "$fails" -eq 0 ]
