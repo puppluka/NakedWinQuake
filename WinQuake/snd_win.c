@@ -676,6 +676,7 @@ void SNDDMA_Submit(void)
 	LPWAVEHDR	h;
 	int			wResult;
 	DWORD		dwSize;
+	DWORD		dwWrite;
 
 	if (dsound_init)
 	{
@@ -687,6 +688,10 @@ void SNDDMA_Submit(void)
 				return;
 
 			pDSBuf->lpVtbl->Play(pDSBuf, 0, 0, DSBPLAY_LOOPING);
+
+			// start the clock again, so the mixing position follows the
+			// buffer that was just restored
+			pDSBuf->lpVtbl->GetCurrentPosition(pDSBuf, &mmstarttime.u.sample, &dwWrite);
 
 			if (DS_OK != pDSBuf->lpVtbl->Lock(pDSBuf, 0, gSndBufSize, (LPVOID *)&lpData, &dwSize, NULL, NULL, 0))
 				return;
