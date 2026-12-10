@@ -21,7 +21,10 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 
 #include <dos.h>
 #include <dpmi.h>
+// net_ser.c includes this file, and quakedef.h has no guard
+#ifndef QUAKE_GAME
 #include "quakedef.h"
+#endif
 
 #define NUM_COM_PORTS	2
 
