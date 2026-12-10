@@ -272,7 +272,12 @@ void Sys_EditFile(char *filename)
 			editor = getenv("EDIT");
 		if (!editor)
 			editor = "vi";
-		sprintf(cmd, "xterm -e %s %s", editor, filename);
+		if (strlen(editor) + strlen(filename) + 11 >= sizeof(cmd))
+		{
+			fprintf (stderr, "Sys_EditFile: command is too long\n");
+			return;
+		}
+		snprintf (cmd, sizeof(cmd), "xterm -e %s %s", editor, filename);
 		system(cmd);
 	}
 
