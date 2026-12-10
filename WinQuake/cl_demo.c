@@ -168,6 +168,10 @@ void CL_Record_f(void) {
 	}
 	else
 		track = -1;
+	if (strlen(com_gamedir) + 1 + strlen(Cmd_Argv(1)) >= sizeof(name)) {
+		Con_Printf ("record: name is too long\n");
+		return;
+	}
 	sprintf (name, "%s/%s", com_gamedir, Cmd_Argv(1));
 // start the map up
 	if (c > 2)
@@ -215,7 +219,7 @@ void CL_PlayDemo_f (void)
 		cls.demonum = -1;
 
 // open the demo file
-	strcpy (name, Cmd_Argv(1));
+	Q_strncpy (name, Cmd_Argv(1), sizeof(name));
 	COM_DefaultExtension (name, ".dem");
 	Con_Printf ("Playing demo from %s.\n", name);
 	COM_FOpenFile (name, &cls.demofile);

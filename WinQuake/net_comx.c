@@ -160,7 +160,7 @@ typedef struct ComPort_s
 	byte					lineControl;
 	byte					portNumber;
 	char					dialType;
-	char					name[4];
+	char					name[8];
 } ComPort;
 
 ComPort *portList = NULL;
@@ -781,7 +781,7 @@ int TTY_Connect(int handle, char *host)
 		key_count = -2;
 
 		Con_Printf ("Dialing...\n");
-		sprintf(dialstring, "AT D%c %s\r", p->dialType, host);
+					snprintf((char *)dialstring, sizeof(dialstring), "AT D%c %s\r", p->dialType, host);
 		Modem_Command (p, dialstring);
 		start = Sys_FloatTime();
 		while(1)
@@ -852,7 +852,7 @@ int TTY_Connect(int handle, char *host)
 			key_dest = key_menu;
 			m_state = m_return_state;
 			m_return_onerror = false;
-			Q_strncpy(m_return_reason, response, 31);
+			Q_strncpy(m_return_reason, response, sizeof(m_return_reason));
 		}
 		return -1;
 	}
@@ -1154,7 +1154,7 @@ int TTY_Init(void)
 		handleToPort[n] = p;
 		p->portNumber = n;
 		p->dialType = 'T';
-		sprintf(p->name, "com%u", n+1);
+					snprintf(p->name, sizeof(p->name), "com%u", n+1);
 		Cmd_AddCommand (p->name, Com_f);
 		ResetComPortConfig (p);
 	}

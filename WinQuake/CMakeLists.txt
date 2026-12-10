@@ -156,7 +156,6 @@ set(COMMON_SOURCES
     net_udp.h
     net_vcr.c
     net_vcr.h
-    net_wso.c
     pr_cmds.c
     pr_comp.h
     pr_edict.c

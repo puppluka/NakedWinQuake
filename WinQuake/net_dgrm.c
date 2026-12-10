@@ -94,7 +94,7 @@ char *StrAddr (struct qsockaddr *addr)
 	int n;
 
 	for (n = 0; n < 16; n++)
-		sprintf (buf + n * 2, "%02x", *p++);
+		snprintf (buf + n * 2, sizeof(buf) - n * 2, "%02x", *p++);
 	return buf;
 }
 #endif
@@ -557,11 +557,11 @@ static void Test_Poll(void)
 			Sys_Error("Unexpected repsonse to Player Info request\n");
 
 		playerNumber = MSG_ReadByte();
-		Q_strcpy(name, MSG_ReadString());
+		Q_strncpy(name, MSG_ReadString(), sizeof(name));
 		colors = MSG_ReadLong();
 		frags = MSG_ReadLong();
 		connectTime = MSG_ReadLong();
-		Q_strcpy(address, MSG_ReadString());
+		Q_strncpy(address, MSG_ReadString(), sizeof(address));
 
 		Con_Printf("%s\n  frags:%3i  colors:%u %u  time:%u\n  %s\n", name, frags, colors >> 4, colors & 0x0f, connectTime / 60, address);
 	}
@@ -679,10 +679,10 @@ static void Test2_Poll(void)
 	if (MSG_ReadByte() != CCREP_RULE_INFO)
 		goto Error;
 
-	Q_strcpy(name, MSG_ReadString());
+	Q_strncpy(name, MSG_ReadString(), sizeof(name));
 	if (name[0] == 0)
 		goto Done;
-	Q_strcpy(value, MSG_ReadString());
+	Q_strncpy(value, MSG_ReadString(), sizeof(value));
 
 	Con_Printf("%-16.16s  %-16.16s\n", name, value);
 
@@ -1164,8 +1164,8 @@ static void _Datagram_SearchForHosts (qboolean xmit)
 
 		// add it
 		hostCacheCount++;
-		Q_strcpy(hostcache[n].name, MSG_ReadString());
-		Q_strcpy(hostcache[n].map, MSG_ReadString());
+		Q_strncpy(hostcache[n].name, MSG_ReadString(), sizeof(hostcache[n].name));
+		Q_strncpy(hostcache[n].map, MSG_ReadString(), sizeof(hostcache[n].map));
 		hostcache[n].users = MSG_ReadByte();
 		hostcache[n].maxusers = MSG_ReadByte();
 		if (MSG_ReadByte() != NET_PROTOCOL_VERSION)
@@ -1188,6 +1188,8 @@ static void _Datagram_SearchForHosts (qboolean xmit)
 			if (Q_strcasecmp (hostcache[n].name, hostcache[i].name) == 0)
 			{
 				i = Q_strlen(hostcache[n].name);
+				if (i == 0)
+					break;	// an empty name cannot be renamed
 				if (i < 15 && hostcache[n].name[i-1] > '8')
 				{
 					hostcache[n].name[i] = '0';
@@ -1332,8 +1334,8 @@ static qsocket_t *_Datagram_Connect (char *host)
 	if (ret == CCREP_REJECT)
 	{
 		reason = MSG_ReadString();
-		Con_Printf(reason);
-		Q_strncpy(m_return_reason, reason, 31);
+		Con_Printf("%s", reason);	// the reason comes from the remote host
+		Q_strncpy(m_return_reason, reason, sizeof(m_return_reason));
 		goto ErrorReturn;
 	}
 

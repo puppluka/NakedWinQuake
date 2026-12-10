@@ -245,6 +245,24 @@ SERVER TRANSITIONS
 
 
 /*
+==============
+Host_AppendString
+
+Appends src to dest without writing past size bytes
+==============
+*/
+static void Host_AppendString (char *dest, int size, char *src)
+{
+	int		len;
+
+	len = Q_strlen (dest);
+	if (len >= size - 1)
+		return;	// no room, not even for one more character
+
+	Q_strncpy (dest + len, src, size - len);
+}
+
+/*
 ======================
 Host_Map_f
 
@@ -273,13 +291,13 @@ void Host_Map_f (void)
 	cls.mapstring[0] = 0;
 	for (i=0 ; i<Cmd_Argc() ; i++)
 	{
-		strcat (cls.mapstring, Cmd_Argv(i));
-		strcat (cls.mapstring, " ");
+		Host_AppendString (cls.mapstring, sizeof(cls.mapstring), Cmd_Argv(i));
+		Host_AppendString (cls.mapstring, sizeof(cls.mapstring), " ");
 	}
-	strcat (cls.mapstring, "\n");
+	Host_AppendString (cls.mapstring, sizeof(cls.mapstring), "\n");
 
 	svs.serverflags = 0;			// haven't completed an episode yet
-	strcpy (name, Cmd_Argv(1));
+	Q_strncpy (name, Cmd_Argv(1), sizeof(name));
 #ifdef QUAKE2
 	SV_SpawnServer (name, NULL);
 #else
@@ -290,12 +308,12 @@ void Host_Map_f (void)
 	
 	if (cls.state != ca_dedicated)
 	{
-		strcpy (cls.spawnparms, "");
+		cls.spawnparms[0] = 0;
 
 		for (i=2 ; i<Cmd_Argc() ; i++)
 		{
-			strcat (cls.spawnparms, Cmd_Argv(i));
-			strcat (cls.spawnparms, " ");
+			Host_AppendString (cls.spawnparms, sizeof(cls.spawnparms), Cmd_Argv(i));
+			Host_AppendString (cls.spawnparms, sizeof(cls.spawnparms), " ");
 		}
 		
 		Cmd_ExecuteString ("connect local", src_command);
@@ -327,12 +345,12 @@ void Host_Changelevel_f (void)
 		return;
 	}
 
-	strcpy (level, Cmd_Argv(1));
+	Q_strncpy (level, Cmd_Argv(1), sizeof(level));
 	if (Cmd_Argc() == 2)
 		startspot = NULL;
 	else
 	{
-		strcpy (_startspot, Cmd_Argv(2));
+		Q_strncpy (_startspot, Cmd_Argv(2), sizeof(_startspot));
 		startspot = _startspot;
 	}
 
@@ -352,7 +370,7 @@ void Host_Changelevel_f (void)
 		return;
 	}
 	SV_SaveSpawnparms ();
-	strcpy (level, Cmd_Argv(1));
+	Q_strncpy (level, Cmd_Argv(1), sizeof(level));
 	SV_SpawnServer (level);
 #endif
 }
@@ -417,7 +435,7 @@ void Host_Connect_f (void)
 		CL_StopPlayback ();
 		CL_Disconnect ();
 	}
-	strcpy (name, Cmd_Argv(1));
+	Q_strncpy (name, Cmd_Argv(1), sizeof(name));
 	CL_EstablishConnection (name);
 	Host_Reconnect_f ();
 }
@@ -512,6 +530,12 @@ void Host_Savegame_f (void)
 		}
 	}
 
+	if (strlen(com_gamedir) + 1 + strlen(Cmd_Argv(1)) >= sizeof(name))
+	{
+		Con_Printf ("Game name is too long\n");
+		return;
+	}
+
 	sprintf (name, "%s/%s", com_gamedir, Cmd_Argv(1));
 	COM_DefaultExtension (name, ".sav");
 	
@@ -582,6 +606,12 @@ void Host_Loadgame_f (void)
 	}
 
 	cls.demonum = -1;		// stop demo loop in case this fails
+
+	if (strlen(com_gamedir) + 1 + strlen(Cmd_Argv(1)) >= sizeof(name))
+	{
+		Con_Printf ("Game name is too long\n");
+		return;
+	}
 
 	sprintf (name, "%s/%s", com_gamedir, Cmd_Argv(1));
 	COM_DefaultExtension (name, ".sav");
@@ -772,6 +802,12 @@ int LoadGamestate(char *level, char *startspot)
 	int		version;
 //	float	spawn_parms[NUM_SPAWN_PARMS];
 
+	if (strlen(com_gamedir) + 1 + strlen(level) + 4 >= sizeof(name))
+	{
+		Con_Printf ("Level name is too long\n");
+		return -1;
+	}
+
 	sprintf (name, "%s/%s.gip", com_gamedir, level);
 	
 	Con_Printf ("Loading game from %s...\n", name);
@@ -880,12 +916,12 @@ void Host_Changelevel2_f (void)
 		return;
 	}
 
-	strcpy (level, Cmd_Argv(1));
+	Q_strncpy (level, Cmd_Argv(1), sizeof(level));
 	if (Cmd_Argc() == 2)
 		startspot = NULL;
 	else
 	{
-		strcpy (_startspot, Cmd_Argv(2));
+		Q_strncpy (_startspot, Cmd_Argv(2), sizeof(_startspot));
 		startspot = _startspot;
 	}
 

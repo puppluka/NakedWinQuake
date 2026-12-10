@@ -204,7 +204,7 @@ CL_ParseServerInfo
 void CL_ParseServerInfo (void)
 {
 	char	*str;
-	int		i;
+	int		i, l;
 	int		nummodels, numsounds;
 	char	model_precache[MAX_MODELS][MAX_QPATH];
 	char	sound_precache[MAX_SOUNDS][MAX_QPATH];
@@ -237,7 +237,7 @@ void CL_ParseServerInfo (void)
 
 // parse signon message
 	str = MSG_ReadString ();
-	strncpy (cl.levelname, str, sizeof(cl.levelname)-1);
+	Q_strncpy (cl.levelname, str, sizeof(cl.levelname));	// always terminated
 
 // seperate the printfs so the server message can have a color
 	Con_Printf("\n\n\35\36\36\36\36\36\36\36\36\36\36\36\36\36\36\36\36\36\36\36\36\36\36\36\36\36\36\36\36\36\36\36\36\36\36\36\37\n\n");
@@ -261,7 +261,13 @@ void CL_ParseServerInfo (void)
 			Con_Printf ("Server sent too many model precaches\n");
 			return;
 		}
-		strcpy (model_precache[nummodels], str);
+		l = Q_strlen (str);
+		if (l >= MAX_QPATH)
+		{
+			Con_Printf ("Server sent too long a model precache name\n");
+			return;
+		}
+		memcpy (model_precache[nummodels], str, l + 1);
 		Mod_TouchModel (str);
 	}
 
@@ -277,7 +283,13 @@ void CL_ParseServerInfo (void)
 			Con_Printf ("Server sent too many sound precaches\n");
 			return;
 		}
-		strcpy (sound_precache[numsounds], str);
+		l = Q_strlen (str);
+		if (l >= MAX_QPATH)
+		{
+			Con_Printf ("Server sent too long a sound precache name\n");
+			return;
+		}
+		memcpy (sound_precache[numsounds], str, l + 1);
 		S_TouchSound (str);
 	}
 
@@ -823,7 +835,7 @@ void CL_ParseServerMessage (void)
 			i = MSG_ReadByte ();
 			if (i >= MAX_LIGHTSTYLES)
 				Sys_Error ("svc_lightstyle > MAX_LIGHTSTYLES");
-			Q_strcpy (cl_lightstyle[i].map,  MSG_ReadString());
+			Q_strncpy (cl_lightstyle[i].map, MSG_ReadString (), sizeof(cl_lightstyle[i].map));
 			cl_lightstyle[i].length = Q_strlen(cl_lightstyle[i].map);
 			break;
 			
@@ -841,7 +853,7 @@ void CL_ParseServerMessage (void)
 			i = MSG_ReadByte ();
 			if (i >= cl.maxclients)
 				Host_Error ("CL_ParseServerMessage: svc_updatename > MAX_SCOREBOARD");
-			strcpy (cl.scores[i].name, MSG_ReadString ());
+			Q_strncpy (cl.scores[i].name, MSG_ReadString (), sizeof(cl.scores[i].name));
 			break;
 			
 		case svc_updatefrags:

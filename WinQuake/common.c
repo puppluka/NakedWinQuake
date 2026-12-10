@@ -193,12 +193,15 @@ void Q_strcpy (char *dest, char *src)
 
 void Q_strncpy (char *dest, char *src, int count)
 {
-	while (*src && count--)
-	{
-		*dest++ = *src++;
-	}
-	if (count)
-		*dest++ = 0;
+	int		i;
+
+	if (count <= 0)
+		return;		// no room for the string or its terminator
+
+// copy at most count-1 chars, so the terminator always fits
+	for (i=0 ; i<count-1 && src[i] ; i++)
+		dest[i] = src[i];
+	dest[i] = 0;
 }
 
 int Q_strlen (char *str)
@@ -1263,6 +1266,12 @@ void COM_WriteFile (char *filename, void *data, int len)
 	int             handle;
 	char    name[MAX_OSPATH];
 	
+	if (strlen(com_gamedir) + 1 + strlen(filename) >= sizeof(name))
+	{
+		Sys_Printf ("COM_WriteFile: path is too long: %s\n", filename);
+		return;
+	}
+
 	sprintf (name, "%s/%s", com_gamedir, filename);
 
 	handle = Sys_FileOpenWrite (name);
@@ -1401,6 +1410,9 @@ int COM_FindFile (char *filename, int *handle, FILE **file)
 					continue;
 			}
 			
+			if (strlen(search->filename) + 1 + strlen(filename) >= sizeof(netpath))
+				continue;	// the path does not fit
+
 			sprintf (netpath, "%s/%s",search->filename, filename);
 			
 			findtime = Sys_FileTime (netpath);
@@ -1410,7 +1422,7 @@ int COM_FindFile (char *filename, int *handle, FILE **file)
 		// see if the file needs to be updated in the cache
 			if (!com_cachedir[0])
 				strcpy (cachepath, netpath);
-			else
+			else if (strlen(com_cachedir) + strlen(netpath) < sizeof(cachepath))
 			{	
 #if defined(_WIN32)
 				if ((strlen(netpath) < 2) || (netpath[1] != ':'))
@@ -1718,6 +1730,9 @@ void COM_AddGameDirectory (char *dir)
 	pack_t                  *pak;
 	char                    pakfile[MAX_OSPATH];
 
+	if (strlen(dir) >= MAX_OSPATH)
+		Sys_Error ("COM_AddGameDirectory: path is too long: %s", dir);
+
 	strcpy (com_gamedir, dir);
 
 //
@@ -1733,7 +1748,8 @@ void COM_AddGameDirectory (char *dir)
 //
 	for (i=0 ; ; i++)
 	{
-		sprintf (pakfile, "%s/pak%i.pak", dir, i);
+		if (snprintf (pakfile, sizeof(pakfile), "%s/pak%i.pak", dir, i) >= (int)sizeof(pakfile))
+			break;	// the path does not fit
 		pak = COM_LoadPackFile (pakfile);
 		if (!pak)
 			break;
@@ -1801,8 +1817,7 @@ void COM_InitFilesystem (void)
 //
 	if (strlen(basedir) >= sizeof(com_basedir))
 		Sys_Error ("-basedir path is too long");
-	strncpy (com_basedir, basedir, sizeof(com_basedir) - 1);
-	com_basedir[sizeof(com_basedir) - 1] = 0;
+	Q_strncpy (com_basedir, basedir, sizeof(com_basedir));
 
 	COM_AddGameDirectory (va("%s/"GAMENAME, basedir) );
 	com_base_searchpaths = com_searchpaths;

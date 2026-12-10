@@ -1048,6 +1048,14 @@ void SV_SpawnServer (char *server)
 	edict_t		*ent;
 	int			i;
 
+	// sv.modelname holds "maps/" + server + ".bsp"
+	if (strlen(server) + 9 >= sizeof(sv.modelname))
+	{
+		Con_Printf ("SV_SpawnServer: name is too long\n");
+		sv.active = false;
+		return;
+	}
+
 	// let's not have any servers with no name
 	if (hostname.string[0] == 0)
 		Cvar_Set ("hostname", "UNNAMED");

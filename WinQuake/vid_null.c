@@ -68,6 +68,11 @@ void	VID_Update (vrect_t *rects)
 {
 }
 
+int	VID_GetMode (void)
+{
+	return 0;	// the null driver has one mode
+}
+
 /*
 ================
 D_BeginDirectRect

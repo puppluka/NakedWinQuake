@@ -456,6 +456,8 @@ void M_ScanSaves (void)
 	{
 		strcpy (m_filenames[i], "--- UNUSED SLOT ---");
 		loadable[i] = false;
+		if (strlen(com_gamedir) + 10 >= sizeof(name))
+			continue;	// the save path does not fit
 		sprintf (name, "%s/s%i.sav", com_gamedir, i);
 		f = fopen (name, "r");
 		if (!f)

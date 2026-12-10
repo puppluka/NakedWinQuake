@@ -147,6 +147,29 @@ void Cbuf_InsertText (char *text)
 
 /*
 ============
+Cbuf_Advance
+
+Removes i bytes of the command buffer plus the following separator
+============
+*/
+static void Cbuf_Advance (int i)
+{
+	char	*text;
+
+	text = (char *)cmd_text.data;
+
+	if (i == cmd_text.cursize)
+		cmd_text.cursize = 0;
+	else
+	{
+		i++;
+		cmd_text.cursize -= i;
+		Q_memcpy (text, text+i, cmd_text.cursize);
+	}
+}
+
+/*
+============
 Cbuf_Execute
 ============
 */
@@ -172,8 +195,14 @@ void Cbuf_Execute (void)
 			if (text[i] == '\n')
 				break;
 		}
-			
-				
+// a line that cannot fit in the buffer is dropped, not cut short
+		if (i >= (int)sizeof(line))
+		{
+			Con_Printf ("Cbuf_Execute: command line too long, dropped\n");
+			Cbuf_Advance (i);
+			continue;
+		}
+
 		memcpy (line, text, i);
 		line[i] = 0;
 		
@@ -181,14 +210,7 @@ void Cbuf_Execute (void)
 // this is necessary because commands (exec, alias) can insert data at the
 // beginning of the text buffer
 
-		if (i == cmd_text.cursize)
-			cmd_text.cursize = 0;
-		else
-		{
-			i++;
-			cmd_text.cursize -= i;
-			Q_memcpy (text, text+i, cmd_text.cursize);
-		}
+		Cbuf_Advance (i);
 
 // execute the command line
 		Cmd_ExecuteString (line, src_command);
