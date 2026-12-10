@@ -1,0 +1,7 @@
+// Resources for the MinGW build.  The MSVC script uses afxres.h, which MinGW
+// does not ship.
+#include <windows.h>
+
+#define IDI_ICON2 1
+
+IDI_ICON2 ICON "quake.ico"

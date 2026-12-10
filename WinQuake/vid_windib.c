@@ -26,8 +26,6 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 
 #define BASEWIDTH	320
 #define BASEHEIGHT	200
-#define WINDOWWIDTH	640
-#define WINDOWHEIGHT	400
 
 HWND		mainwindow;
 RECT		window_rect;
@@ -50,6 +48,167 @@ static struct {
 } vid_bmi;
 static qboolean		vid_active;
 static int			vid_locked;
+static qboolean		vid_sound_quiet;
+static qboolean		vid_fullscreen;
+static RECT			windowed_rect;
+static LONG			windowed_style;
+
+static byte	scantokey[128] = 
+					{ 
+//  0           1       2       3       4       5       6       7 
+//  8           9       A       B       C       D       E       F 
+	0  ,    27,     '1',    '2',    '3',    '4',    '5',    '6', 
+	'7',    '8',    '9',    '0',    '-',    '=',    K_BACKSPACE, 9, // 0 
+	'q',    'w',    'e',    'r',    't',    'y',    'u',    'i', 
+	'o',    'p',    '[',    ']',    13 ,    K_CTRL,'a',  's',      // 1 
+	'd',    'f',    'g',    'h',    'j',    'k',    'l',    ';', 
+	'\'' ,    '`',    K_SHIFT,'\\',  'z',    'x',    'c',    'v',      // 2 
+	'b',    'n',    'm',    ',',    '.',    '/',    K_SHIFT,'*', 
+	K_ALT,' ',   0  ,    K_F1, K_F2, K_F3, K_F4, K_F5,   // 3 
+	K_F6, K_F7, K_F8, K_F9, K_F10,  K_PAUSE,    0  , K_HOME, 
+	K_UPARROW,K_PGUP,'-',K_LEFTARROW,'5',K_RIGHTARROW,'+',K_END, //4 
+	K_DOWNARROW,K_PGDN,K_INS,K_DEL,0,0,             0,              K_F11, 
+	K_F12,0  ,    0  ,    0  ,    0  ,    0  ,    0  ,    0,        // 5
+	0  ,    0  ,    0  ,    0  ,    0  ,    0  ,    0  ,    0, 
+	0  ,    0  ,    0  ,    0  ,    0  ,    0  ,    0  ,    0,        // 6 
+	0  ,    0  ,    0  ,    0  ,    0  ,    0  ,    0  ,    0, 
+	0  ,    0  ,    0  ,    0  ,    0  ,    0  ,    0  ,    0         // 7 
+}; 
+
+/*
+=======
+MapKey
+
+Map from windows to quake keynums
+=======
+*/
+int MapKey (int key)
+{
+	key = (key>>16)&255;
+	if (key > 127)
+		return 0;
+
+	return scantokey[key];
+}
+
+/*
+================
+ClearAllStates
+
+Releases every key, so no key stays held after a focus change.
+================
+*/
+static void ClearAllStates (void)
+{
+	int		i;
+
+	for (i = 0; i < 256; i++)
+		Key_Event (i, false);
+
+	Key_ClearStates ();
+	IN_ClearStates ();
+}
+
+/*
+================
+UpdateSound
+
+One place decides when the game is silent: no focus or a minimized window.
+================
+*/
+static void UpdateSound (void)
+{
+	qboolean	quiet = (!ActiveApp || Minimized);
+
+	if (quiet == vid_sound_quiet)
+		return;
+
+	vid_sound_quiet = quiet;
+
+	if (quiet)
+		S_BlockSound ();
+	else
+		S_UnblockSound ();
+
+	S_ClearBuffer ();
+}
+
+/*
+================
+AppActivate
+
+Stops sound and the mouse while the window is not active, then starts them
+again when it comes back.
+================
+*/
+void AppActivate (BOOL fActive, BOOL minimize)
+{
+	ActiveApp = fActive ? true : false;
+	Minimized = minimize ? true : false;
+
+	UpdateSound ();
+
+	if (mouseinitialized)
+	{
+		if (ActiveApp)
+			IN_ActivateMouse ();
+		else
+			IN_DeactivateMouse ();
+	}
+
+	scr_fullupdate = 0;
+}
+
+static void UpdateWindowRect (void);
+
+/*
+================
+ToggleFullscreen
+
+Borderless fullscreen on the monitor the window is on, and back again.
+================
+*/
+static void ToggleFullscreen (void)
+{
+	MONITORINFO	mi;
+	HMONITOR	mon;
+
+	if (!mainwindow)
+		return;
+
+	if (!vid_fullscreen)
+	{
+		windowed_style = GetWindowLong (mainwindow, GWL_STYLE);
+		GetWindowRect (mainwindow, &windowed_rect);
+
+		mon = MonitorFromWindow (mainwindow, MONITOR_DEFAULTTONEAREST);
+		mi.cbSize = sizeof (mi);
+		if (!GetMonitorInfo (mon, &mi))
+			return;
+
+		SetWindowLong (mainwindow, GWL_STYLE, WS_POPUP | WS_VISIBLE);
+		SetWindowPos (mainwindow, HWND_TOP,
+			mi.rcMonitor.left, mi.rcMonitor.top,
+			mi.rcMonitor.right - mi.rcMonitor.left,
+			mi.rcMonitor.bottom - mi.rcMonitor.top,
+			SWP_FRAMECHANGED | SWP_NOZORDER);
+		vid_fullscreen = true;
+	}
+	else
+	{
+		SetWindowLong (mainwindow, GWL_STYLE, windowed_style);
+		SetWindowPos (mainwindow, HWND_TOP,
+			windowed_rect.left, windowed_rect.top,
+			windowed_rect.right - windowed_rect.left,
+			windowed_rect.bottom - windowed_rect.top,
+			SWP_FRAMECHANGED | SWP_NOZORDER);
+		vid_fullscreen = false;
+	}
+
+	UpdateWindowRect ();
+	IN_UpdateClipCursor ();
+	scr_fullupdate = 0;
+}
 
 /*
 ================
@@ -89,6 +248,7 @@ static void DrawFrame (void)
 {
 	HDC		dc;
 	RECT	rc;
+	int		w, h;
 
 	if (!vid_active || !mainwindow)
 		return;
@@ -97,10 +257,22 @@ static void DrawFrame (void)
 	if (rc.right <= 0 || rc.bottom <= 0)
 		return;
 
+	// 320x200 is a 4:3 picture; keep that shape and fill the rest black
+	w = rc.right;
+	h = w * 3 / 4;
+
+	if (h > rc.bottom)
+	{
+		h = rc.bottom;
+		w = h * 4 / 3;
+	}
+
 	dc = GetDC (mainwindow);
 	if (dc)
 	{
-		StretchDIBits (dc, 0, 0, rc.right, rc.bottom, 0, 0, BASEWIDTH, BASEHEIGHT,
+		FillRect (dc, &rc, (HBRUSH)GetStockObject (BLACK_BRUSH));
+		StretchDIBits (dc, (rc.right - w) / 2, (rc.bottom - h) / 2, w, h,
+			0, 0, BASEWIDTH, BASEHEIGHT,
 			vid_buffer, (BITMAPINFO *)&vid_bmi, DIB_RGB_COLORS, SRCCOPY);
 		ReleaseDC (mainwindow, dc);
 	}
@@ -113,8 +285,6 @@ WndProc
 */
 static LRESULT WINAPI WndProc (HWND hWnd, UINT msg, WPARAM wParam, LPARAM lParam)
 {
-	(void)lParam;
-
 	switch (msg)
 	{
 	case WM_CLOSE:
@@ -127,16 +297,67 @@ static LRESULT WINAPI WndProc (HWND hWnd, UINT msg, WPARAM wParam, LPARAM lParam
 
 	case WM_SIZE:
 		Minimized = (wParam == SIZE_MINIMIZED);
+		UpdateSound ();
 		break;
 
-	case WM_ACTIVATEAPP:
-		ActiveApp = wParam ? true : false;
-		if (mouseinitialized)
+	case WM_ACTIVATE:
+		AppActivate (LOWORD (wParam) != WA_INACTIVE, (BOOL)HIWORD (wParam));
+		ClearAllStates ();
+		break;
+
+	case WM_SYSCHAR:
+		// keep Alt-Space from opening the system menu
+		break;
+
+	case WM_SYSKEYDOWN:
+		if (wParam == VK_RETURN && (lParam & (1L << 29)))
 		{
-			if (ActiveApp)
-				IN_ActivateMouse ();
-			else
-				IN_DeactivateMouse ();
+			ToggleFullscreen ();
+			break;
+		}
+		// fall through
+	case WM_KEYDOWN:
+		Key_Event (MapKey (lParam), true);
+		break;
+
+	case WM_KEYUP:
+	case WM_SYSKEYUP:
+		Key_Event (MapKey (lParam), false);
+		break;
+
+	case WM_LBUTTONDOWN:
+	case WM_LBUTTONUP:
+	case WM_RBUTTONDOWN:
+	case WM_RBUTTONUP:
+	case WM_MBUTTONDOWN:
+	case WM_MBUTTONUP:
+	case WM_MOUSEMOVE:
+		{
+			int		buttons = 0;
+
+			if (wParam & MK_LBUTTON)
+				buttons |= 1;
+
+			if (wParam & MK_RBUTTON)
+				buttons |= 2;
+
+			if (wParam & MK_MBUTTON)
+				buttons |= 4;
+
+			IN_MouseEvent (buttons);
+		}
+		break;
+
+	case WM_MOUSEWHEEL:
+		if ((short)HIWORD (wParam) > 0)
+		{
+			Key_Event (K_MWHEELUP, true);
+			Key_Event (K_MWHEELUP, false);
+		}
+		else
+		{
+			Key_Event (K_MWHEELDOWN, true);
+			Key_Event (K_MWHEELDOWN, false);
 		}
 		break;
 
@@ -198,10 +419,13 @@ void VID_Init (unsigned char *palette)
 	RECT		rect;
 	HINSTANCE	hInstance = global_hInstance;
 	int			w, h, x, y;
+	int			scale;
+	static int	vid_scale = 2;
 
 	memset (&wc, 0, sizeof (wc));
 	wc.style = CS_OWNDC;
 	wc.lpfnWndProc = WndProc;
+	wc.hIcon = LoadIcon (hInstance, MAKEINTRESOURCE (1));
 	wc.hInstance = hInstance;
 	wc.hCursor = LoadCursor (NULL, IDC_ARROW);
 	wc.lpszClassName = "WinQuake";
@@ -209,17 +433,28 @@ void VID_Init (unsigned char *palette)
 		Sys_Error ("VID_Init: couldn't register the window class");
 
 	rect.left = rect.top = 0;
-	rect.right = WINDOWWIDTH;
-	rect.bottom = WINDOWHEIGHT;
+	scale = COM_CheckParm ("-scale");
+	if (scale && scale < com_argc - 1)
+		vid_scale = Q_atoi (com_argv[scale + 1]);
+
+	if (vid_scale < 1)
+		vid_scale = 1;
+	if (vid_scale > 4)
+		vid_scale = 4;
+
+	rect.right = BASEWIDTH * vid_scale;
+	rect.bottom = BASEHEIGHT * vid_scale;
 	AdjustWindowRect (&rect,
-		WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX, FALSE);
+		WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX |
+		WS_THICKFRAME | WS_MAXIMIZEBOX, FALSE);
 	w = rect.right - rect.left;
 	h = rect.bottom - rect.top;
 	x = (GetSystemMetrics (SM_CXSCREEN) - w) / 2;
 	y = (GetSystemMetrics (SM_CYSCREEN) - h) / 2;
 
 	mainwindow = CreateWindow ("WinQuake", "WinQuake",
-		WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX,
+		WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX |
+		WS_THICKFRAME | WS_MAXIMIZEBOX,
 		x < 0 ? 0 : x, y < 0 ? 0 : y, w, h,
 		NULL, NULL, hInstance, NULL);
 	if (!mainwindow)
@@ -227,6 +462,12 @@ void VID_Init (unsigned char *palette)
 
 	ShowWindow (mainwindow, global_nCmdShow);
 	UpdateWindow (mainwindow);
+
+	if (hwnd_dialog)
+	{
+		DestroyWindow (hwnd_dialog);
+		hwnd_dialog = NULL;
+	}
 
 	memset (&vid_bmi, 0, sizeof (vid_bmi));
 	vid_bmi.bmiHeader.biSize = sizeof (BITMAPINFOHEADER);
@@ -287,7 +528,7 @@ void VID_Update (vrect_t *rects)
 
 int VID_GetMode (void)
 {
-	return 0;	// one mode: 320x200 in a 640x400 window
+	return 0;	// one mode: 320x200, scaled to the window size
 }
 
 void VID_SetDefaultMode (void)

@@ -375,9 +375,15 @@ if(WIN32)
         target_link_libraries(winquake PRIVATE winmm dxguid gdi32)
     endif()
 
-    # Add icon resource if available
-    if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/winquake.rc")
-        target_sources(winquake PRIVATE winquake.rc)
+    # Icon resource, native build only.  The MSVC script needs afxres.h,
+    # so MinGW uses a small script of its own.
+    if(NOT USE_SDL3 AND NOT BUILD_NULL)
+        enable_language(RC)
+        if(MINGW)
+            target_sources(winquake PRIVATE winquake_mingw.rc)
+        else()
+            target_sources(winquake PRIVATE winquake.rc)
+        endif()
     endif()
     
     # Set Windows subsystem; the native build starts at WinMain
