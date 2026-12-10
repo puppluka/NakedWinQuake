@@ -35,6 +35,21 @@ static struct qsockaddr broadcastaddr;
 extern qboolean winsock_initialized;
 extern WSADATA		winsockdata;
 
+// The Winsock entry points that net_wins.c loads.
+extern int (PASCAL FAR *pWSACleanup)(void);
+extern int (PASCAL FAR *pWSAGetLastError)(void);
+extern SOCKET (PASCAL FAR *psocket)(int af, int type, int protocol);
+extern int (PASCAL FAR *pioctlsocket)(SOCKET s, long cmd, u_long FAR *argp);
+extern int (PASCAL FAR *psetsockopt)(SOCKET s, int level, int optname,
+								  const char FAR *optval, int optlen);
+extern int (PASCAL FAR *precvfrom)(SOCKET s, char FAR *buf, int len, int flags,
+								   struct sockaddr FAR *from, int FAR *fromlen);
+extern int (PASCAL FAR *psendto)(SOCKET s, const char FAR *buf, int len, int flags,
+								const struct sockaddr FAR *to, int tolen);
+extern int (PASCAL FAR *pclosesocket)(SOCKET s);
+extern int (PASCAL FAR *pgetsockname)(SOCKET s, struct sockaddr FAR *name,
+								  int FAR *namelen);
+
 #define IPXSOCKETS 18
 static int ipxsocket[IPXSOCKETS];
 static int sequence[IPXSOCKETS];

@@ -80,14 +80,12 @@ else()
     set(INETLIB "")
 endif()
 
-# Find SDL (SDL3) if not building NULL version
-if(NOT BUILD_NULL)
+# Find SDL3 when the build uses it and is not the NULL version
+if(NOT BUILD_NULL AND USE_SDL3)
     add_definitions(-DSDL)
-    if(USE_SDL3)
-        find_package(SDL3 REQUIRED CONFIG)
-        set(SDL_LIBRARY SDL3::SDL3)
-        message(STATUS "Using SDL3")
-    endif()
+    find_package(SDL3 REQUIRED CONFIG)
+    set(SDL_LIBRARY SDL3::SDL3)
+    message(STATUS "Using SDL3")
 endif()
 
 # Common source files (always included)
@@ -270,7 +268,6 @@ set(WIN_SOURCES
     snd_win.c
     sys_win.c
     sys_wina.S
-    sys_wind.c
 )
 
 # Linux platform sources

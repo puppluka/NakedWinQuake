@@ -29,7 +29,8 @@ DOS_FILES="cd_audio.c dos_v2.c in_dos.c mplib.c mplpc.c net_bw.c net_comx.c
 	net_dos.c net_ipx.c net_mp.c net_ser.c snd_dos.c snd_gus.c sys_dos.c
 	vid_dos.c vid_ext.c vid_vga.c vregset.c"
 
-# The Windows C files in WIN_SOURCES.
+# The Windows C files: WIN_SOURCES, plus sys_wind.c, which the build no longer
+# uses.
 WIN_FILES="cd_win.c conproc.c in_win.c net_udp.c net_win.c net_wins.c net_wipx.c
 	snd_win.c sys_win.c sys_wind.c"
 fails=0
