@@ -20,9 +20,8 @@ cd "$(dirname "$0")" || exit 1
 SRC=$(pwd)
 TMP="${TMPDIR:-/tmp}/nwq-platform-check"
 DJ="$TMP/djgpp"
-STUB="$TMP/stub"
 HEADERS="$DJ/include"
-mkdir -p "$TMP" "$STUB"
+mkdir -p "$TMP"
 
 DOS_FILES="sys_dos.c net_ipx.c net_bw.c net_comx.c net_dos.c net_ser.c"
 fails=0
@@ -31,27 +30,6 @@ skips=0
 pass () { echo "PASS  $1"; }
 fail () { echo "FAIL  $1"; fails=$((fails + 1)); }
 skip () { echo "SKIP  $1"; skips=$((skips + 1)); }
-
-# The repo has no dosisms.h, and nine files include it. This stand-in is only
-# enough to parse the DOS sources; it is not a replacement for the real file.
-cat > "$STUB/dosisms.h" <<'EOF'
-#ifndef DOSISMS_H
-#define DOSISMS_H
-#include <dpmi.h>
-typedef __dpmi_regs regs_t;
-extern __dpmi_regs regs;
-int  dos_int86 (int vec);
-int  dos_allocmem (unsigned paragraphs, unsigned *selector);
-int  dos_freemem (unsigned selector);
-int  dos_setvect (int vec, void (*handler)(void));
-void dos_getvect (int vec, void **handler);
-int  dos_lockmem (void *ptr, unsigned size);
-int  dos_unlockmem (void *ptr, unsigned size);
-void dos_restore (void);
-#define ptr2real(p)     ((unsigned)(p))
-#define real2ptr(p)     ((void *)(unsigned)(p))
-#endif
-EOF
 
 # ---------------------------------------------------------------- MSVC
 # A Windows path works in the cmd file as it is, but not in a bash test, so
@@ -217,7 +195,7 @@ else
 	# signal names, not the MinGW ones.
 	for f in $DOS_FILES; do
 		if "$GCC" -m32 -std=gnu89 -Wno-implicit-function-declaration -fsyntax-only \
-			-I. -I"$STUB" -isystem "$HEADERS" "$f" > "$TMP/$f.log" 2>&1; then
+			-I. -isystem "$HEADERS" "$f" > "$TMP/$f.log" 2>&1; then
 			pass "$f (DJGPP headers)"
 		else
 			fail "$f (DJGPP headers)"
