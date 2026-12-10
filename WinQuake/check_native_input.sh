@@ -2,8 +2,8 @@
 #
 # Drives the real mouse and keyboard against the native build and reports
 # PASS or FAIL: the view turns with the pointer, it looks up and down, the
-# buttons fire and hold, and the console and forward keys work. The checks run
-# twice: in a window and in borderless fullscreen.
+# buttons fire and hold, the wheel fires, and the console, escape and forward
+# keys work. The checks run twice: in a window and in borderless fullscreen.
 #
 # The game window comes to the front and takes the mouse and keyboard for
 # about a minute and a half. Do not type or use the mouse while it runs.
@@ -217,6 +217,11 @@ cp "$EXE" "$RUN/winquake.exe"
 for f in "$ID1"/*.[Pp][Aa][Kk]; do
 	[ -f "$f" ] && cp "$f" "$RUN/id1/"
 done
+
+# The game reads this file at startup. Bind the wheel to fire, so a wheel
+# notch has an effect the check can see.
+printf 'bind "MWHEELUP" "+attack"\nbind "MWHEELDOWN" "+attack"\n' \
+	> "$RUN/id1/config.cfg"
 
 echo "native input check: windowed and borderless fullscreen, about a minute and a half"
 OUT=$("$TMP/probe.exe" "$RUN/winquake.exe" "$RUN" "$SYMS" \

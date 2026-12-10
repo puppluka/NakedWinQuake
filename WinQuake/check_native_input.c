@@ -257,6 +257,18 @@ static void mouse (DWORD flags)
 	SendInput (1, &in, sizeof (in));
 }
 
+// One real wheel notch. A positive value is up.
+static void wheel (int delta)
+{
+	INPUT in;
+
+	ZeroMemory (&in, sizeof (in));
+	in.type = INPUT_MOUSE;
+	in.mi.dwFlags = MOUSEEVENTF_WHEEL;
+	in.mi.mouseData = (DWORD)delta;
+	SendInput (1, &in, sizeof (in));
+}
+
 // Keys go out as scan codes: the game maps keys by scan code, and an event
 // that carries only a virtual key has no scan code for the game to read.
 static void key_event (BYTE scan, int extended, int up)
@@ -356,12 +368,13 @@ static void level_view (POINT center)
 	}
 }
 
-// The console key and the forward key, with real key presses.
+// The console key, the escape key, the forward key and the wheel, with real
+// input.
 static void key_checks (void)
 {
 	float	before[3], after[3];
 	float	dx, dy, dz, dist;
-	int		held;
+	int		held, shells;
 
 	tap (0x29, 0);	// the backquote key
 	pump (500);
@@ -370,6 +383,17 @@ static void key_checks (void)
 	tap (0x29, 0);
 	pump (500);
 	check ("console key closes the console", read_int (r_dest) == 0);
+
+	if (read_int (r_dest) != 0)
+		return;
+
+	tap (0x01, 0);	// escape
+	pump (500);
+	check ("escape opens the menu", read_int (r_dest) == 3);
+
+	tap (0x01, 0);
+	pump (500);
+	check ("escape closes the menu", read_int (r_dest) == 0);
 
 	if (read_int (r_dest) != 0)
 		return;
@@ -402,6 +426,17 @@ static void key_checks (void)
 
 	check ("forward key reaches the game", held);
 	check ("forward key moves the player", dist > 10);
+
+	// the wheel is bound to fire in the run folder's config.cfg
+	shells = read_int (r_cl + o_stats + CL_SHELLS * 4);
+	wheel (WHEEL_DELTA);
+	pump (700);
+	check ("wheel up fires", read_int (r_cl + o_stats + CL_SHELLS * 4) < shells);
+
+	shells = read_int (r_cl + o_stats + CL_SHELLS * 4);
+	wheel (-WHEEL_DELTA);
+	pump (700);
+	check ("wheel down fires", read_int (r_cl + o_stats + CL_SHELLS * 4) < shells);
 }
 
 static int run_checks (void)
