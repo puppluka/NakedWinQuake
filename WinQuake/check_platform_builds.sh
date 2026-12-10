@@ -5,6 +5,7 @@
 #   sys_wind.c   Microsoft C from Visual Studio 2022
 #   sys_linux.c  the MSYS2 gcc (a POSIX layer, not a real Linux libc)
 #   DOS files    MinGW gcc with the DJGPP 2.05 headers
+#   in_win.c     MinGW gcc with the Windows headers
 #
 # Each tool is optional. A missing tool prints SKIP and does not fail the run.
 # A file that does not compile prints FAIL with the first errors.
@@ -23,13 +24,29 @@ DJ="$TMP/djgpp"
 HEADERS="$DJ/include"
 mkdir -p "$TMP"
 
-DOS_FILES="sys_dos.c net_ipx.c net_bw.c net_comx.c net_dos.c net_ser.c"
+# Every C file in DOS_SOURCES. Most include dosisms.h, so a broken header shows
+# up here.
+DOS_FILES="cd_audio.c dos_v2.c in_dos.c mplib.c mplpc.c net_bw.c net_comx.c
+	net_dos.c net_ipx.c net_ser.c snd_dos.c snd_gus.c sys_dos.c vid_dos.c
+	vid_ext.c vid_vga.c vregset.c"
 fails=0
 skips=0
 
 pass () { echo "PASS  $1"; }
 fail () { echo "FAIL  $1"; fails=$((fails + 1)); }
 skip () { echo "SKIP  $1"; skips=$((skips + 1)); }
+
+# Run one compiler command, then print the result and the first errors.
+check () {
+	local name=$1 log=$2
+	shift 2
+	if "$@" > "$log" 2>&1; then
+		pass "$name"
+	else
+		fail "$name"
+		grep -E "error|fatal" "$log" | head -5
+	fi
+}
 
 # ---------------------------------------------------------------- MSVC
 # A Windows path works in the cmd file as it is, but not in a bash test, so
@@ -158,14 +175,8 @@ MSYS_BASH=""
 MSYS_SRC=$(cygpath -m "$SRC" 2>/dev/null || printf '%s\n' "$SRC")
 
 if [ -x "$MSYS_GCC" ] && [ -x "$MSYS_BASH" ]; then
-	if MSYSTEM=MSYS "$MSYS_BASH" -lc \
-		'cd "$1" && gcc -std=gnu11 -fsyntax-only -I. sys_linux.c' bash "$MSYS_SRC" \
-		> "$TMP/linux.log" 2>&1; then
-		pass "sys_linux.c (MSYS2 gcc)"
-	else
-		fail "sys_linux.c (MSYS2 gcc)"
-		grep -E "error|fatal" "$TMP/linux.log" | head -5
-	fi
+	check "sys_linux.c (MSYS2 gcc)" "$TMP/linux.log" env MSYSTEM=MSYS "$MSYS_BASH" -lc \
+		'cd "$1" && gcc -std=gnu11 -fsyntax-only -I. sys_linux.c' bash "$MSYS_SRC"
 else
 	skip "sys_linux.c (MSYS2 gcc not found)"
 fi
@@ -194,14 +205,18 @@ else
 	# The DJGPP headers must come first: sys_dos.c needs the DJGPP mkdir and
 	# signal names, not the MinGW ones.
 	for f in $DOS_FILES; do
-		if "$GCC" -m32 -std=gnu89 -Wno-implicit-function-declaration -fsyntax-only \
-			-I. -isystem "$HEADERS" "$f" > "$TMP/$f.log" 2>&1; then
-			pass "$f (DJGPP headers)"
-		else
-			fail "$f (DJGPP headers)"
-			grep -E "error|fatal" "$TMP/$f.log" | head -5
-		fi
+		check "$f (DJGPP headers)" "$TMP/$f.log" \
+			"$GCC" -m32 -std=gnu89 -Wno-implicit-function-declaration -fsyntax-only \
+			-I. -isystem "$HEADERS" "$f"
 	done
+fi
+
+# in_win.c is Windows code with a Windows include of dosisms.h, so it needs the
+# Windows headers, not the DJGPP ones. It still catches a broken header.
+if [ -z "$GCC" ]; then
+	skip "in_win.c (no gcc)"
+else
+	check "in_win.c (MinGW)" "$TMP/in_win.c.log" "$GCC" -std=gnu11 -fsyntax-only -I. in_win.c
 fi
 
 echo
