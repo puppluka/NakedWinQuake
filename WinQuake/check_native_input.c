@@ -66,8 +66,9 @@ static void fail (const char *name)
 }
 
 // Report that the game did not come to the front, and name the window that
-// holds the focus instead.
-static void fail_front (const char *msg)
+// holds the focus instead. "where" is the mode, or "start-up" before any
+// mode runs.
+static void fail_front (const char *where, const char *msg)
 {
 	HWND	fg = GetForegroundWindow ();
 	char	title[80] = "";
@@ -76,9 +77,9 @@ static void fail_front (const char *msg)
 		GetWindowTextA (fg, title, sizeof (title));
 
 	if (title[0])
-		printf ("FAIL  %-10s %s (\"%s\")\n", mode, msg, title);
+		printf ("FAIL  %-10s %s (\"%s\")\n", where, msg, title);
 	else
-		printf ("FAIL  %-10s %s\n", mode, msg);
+		printf ("FAIL  %-10s %s\n", where, msg);
 	fflush (stdout);
 	failed++;
 }
@@ -695,7 +696,7 @@ static int run_checks (void)
 	// do not move the pointer or click while another program is in front
 	if (!force_foreground () || GetForegroundWindow () != game)
 	{
-		fail_front ("game window in front");
+		fail_front (mode, "game window in front");
 		return 0;
 	}
 
@@ -899,7 +900,7 @@ int main (int argc, char **argv)
 	pump (3000);
 	if (!force_foreground ())
 	{
-		fail_front ("game window in front");
+		fail_front ("start-up", "game window in front");
 		close_game ();
 		printf ("0 passed, 1 failed\n");
 		return 1;
