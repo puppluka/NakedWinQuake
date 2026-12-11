@@ -1,6 +1,7 @@
 // check_native_input.c -- drives the real mouse and keyboard against a
 // running native build and reports PASS or FAIL for each check. The checks
-// run once in a window and once in borderless fullscreen.
+// run once in a window and once in borderless fullscreen, and they include an
+// alt-tab away from the game and back.
 //
 // Start it from check_native_input.sh. It needs the addresses of a few game
 // globals and a few struct offsets, so it can read the view angles, the
@@ -40,11 +41,11 @@ static HWND		game;
 static HANDLE	proc;
 static DWORD	pid;
 static HMODULE	base;
-static int		passed, failed;
+static int		passed, failed, refocus;
 
 static const char	*mode = "windowed";
 static int			r_cl, r_cls, r_dest, r_attack, r_mlook, r_forward;
-static int			r_active, r_entities;
+static int			r_active, r_entities, r_quiet;
 static int			o_stats, o_view, o_viewentity, o_entity_size, o_entity_origin;
 
 static void pass (const char *name)
@@ -151,6 +152,44 @@ static int read_origin (float *origin)
 		origin, 12, &n) && n == 12;
 }
 
+// Put the game back in front without pumping messages, so pump can call it.
+// Another program on the desktop can take the focus during the long run, and
+// then the keys and the wheel go to that program instead of the game. Share
+// the input queue of both threads, which is what lets Windows accept the
+// request from a program that is not in front.
+static void grab_front (void)
+{
+	HWND	fg = GetForegroundWindow ();
+	DWORD	me, ft, gt;
+	int		attached_fg, attached_game;
+
+	if (fg == game)
+		return;
+
+	refocus++;
+
+	me = GetCurrentThreadId ();
+	ft = GetWindowThreadProcessId (fg, NULL);
+	gt = GetWindowThreadProcessId (game, NULL);
+
+	attached_fg = ft && ft != me && AttachThreadInput (me, ft, TRUE);
+	attached_game = gt && gt != me && gt != ft &&
+		AttachThreadInput (me, gt, TRUE);
+
+	BringWindowToTop (game);
+	SetForegroundWindow (game);
+	SetActiveWindow (game);
+	SetFocus (game);
+
+	if (attached_game)
+		AttachThreadInput (me, gt, FALSE);
+	if (attached_fg)
+		AttachThreadInput (me, ft, FALSE);
+}
+
+// A flag for pump: 0 while the focus checks want the game to lose the focus.
+static int hold_front = 1;
+
 static void pump (int ms)
 {
 	DWORD start = GetTickCount ();
@@ -163,6 +202,10 @@ static void pump (int ms)
 			TranslateMessage (&msg);
 			DispatchMessage (&msg);
 		}
+
+		if (hold_front && game && GetForegroundWindow () != game)
+			grab_front ();
+
 		Sleep (10);
 	}
 }
@@ -191,22 +234,11 @@ static int force_foreground (void)
 
 	for (try = 0; try < 3; try++)
 	{
-		HWND	fg = GetForegroundWindow ();
-		DWORD	ft, mt;
-
-		if (fg == game)
-			return 1;
-
-		ft = GetWindowThreadProcessId (fg, NULL);
-		mt = GetCurrentThreadId ();
-
-		AttachThreadInput (mt, ft, TRUE);
-		BringWindowToTop (game);
-		SetForegroundWindow (game);
-		SetActiveWindow (game);
-		SetFocus (game);
-		AttachThreadInput (mt, ft, FALSE);
+		grab_front ();
 		pump (400);
+
+		if (GetForegroundWindow () == game)
+			return 1;
 	}
 
 	// Windows can refuse the calls above. A window that is minimized and
@@ -223,8 +255,8 @@ static int force_foreground (void)
 }
 
 // Wait until the game pulls the pointer back to the middle, which it does
-// after every move it reads.
-static void wait_center (POINT center, int ms)
+// after every move it reads. Returns 1 when the pointer is back.
+static int wait_center (POINT center, int ms)
 {
 	int i;
 
@@ -234,9 +266,11 @@ static void wait_center (POINT center, int ms)
 
 		GetCursorPos (&p);
 		if (abs (p.x - center.x) < 2 && abs (p.y - center.y) < 2)
-			return;
+			return 1;
 		Sleep (10);
 	}
+
+	return 0;
 }
 
 // One real pointer step from the middle of the picture and back.
@@ -326,6 +360,87 @@ static void alt_enter (void)
 	SendInput (4, in, sizeof (INPUT));
 }
 
+// A real Alt+Tab, the key combination Windows uses to switch windows.
+static void alt_tab (void)
+{
+	INPUT in[4];
+
+	ZeroMemory (in, sizeof (in));
+	in[0].type = INPUT_KEYBOARD;
+	in[0].ki.wVk = VK_MENU;
+	in[1].type = INPUT_KEYBOARD;
+	in[1].ki.wVk = VK_TAB;
+	in[2].type = INPUT_KEYBOARD;
+	in[2].ki.wVk = VK_TAB;
+	in[2].ki.dwFlags = KEYEVENTF_KEYUP;
+	in[3].type = INPUT_KEYBOARD;
+	in[3].ki.wVk = VK_MENU;
+	in[3].ki.dwFlags = KEYEVENTF_KEYUP;
+	SendInput (4, in, sizeof (INPUT));
+}
+
+// True when Windows shows a pointer over the window under the cursor.
+// Alt+Tab until the game is not the front window. Windows can drop the first
+// one when another window is busy.
+static void alt_tab_away (void)
+{
+	int i;
+
+	for (i = 0; i < 3; i++)
+	{
+		alt_tab ();
+		pump (300);
+
+		if (GetForegroundWindow () != game)
+			return;
+	}
+}
+
+static int cursor_shown (void)
+{
+	CURSORINFO ci;
+
+	ci.cbSize = sizeof (ci);
+	if (!GetCursorInfo (&ci))
+		return 0;
+
+	return (ci.flags & CURSOR_SHOWING) != 0;
+}
+
+// Move the pointer a little, so Windows asks the window for its cursor
+// again, then wait until the pointer is shown (want 1) or hidden (want 0).
+static int wait_cursor (POINT center, int want, int ms)
+{
+	int i;
+
+	SetCursorPos (center.x, center.y);
+	SetCursorPos (center.x + 4, center.y + 4);
+
+	for (i = 0; i < ms / 20; i++)
+	{
+		if (cursor_shown () == want)
+			return 1;
+		Sleep (20);
+	}
+
+	return cursor_shown () == want;
+}
+
+// Wait until the game holds want at rva, for up to ms milliseconds.
+static int wait_int (int rva, int want, int ms)
+{
+	int i;
+
+	for (i = 0; i < ms / 20; i++)
+	{
+		if (read_int (rva) == want)
+			return 1;
+		Sleep (20);
+	}
+
+	return read_int (rva) == want;
+}
+
 static int is_fullscreen (void)
 {
 	LONG style = GetWindowLong (game, GWL_STYLE);
@@ -362,6 +477,23 @@ static int watch_button (int rva, int ms, int want)
 	}
 
 	return seen;
+}
+
+// The game pulls the pointer back to the middle every frame while the mouse
+// is active. Wait for that before a measurement, so no step is lost while the
+// mouse is still starting after a window change.
+static int mouse_ready (POINT center)
+{
+	int i;
+
+	for (i = 0; i < 20; i++)
+	{
+		SetCursorPos (center.x + 20, center.y + 20);
+		if (wait_center (center, 300))
+			return 1;
+	}
+
+	return 0;
 }
 
 // Bring the pitch near level with real pointer moves, so the look checks have
@@ -446,6 +578,53 @@ static void key_checks (void)
 	check ("wheel down fires", wheel_fires (-WHEEL_DELTA));
 }
 
+// Alt+Tab away from the game and back: the mouse and the sound must stop, the
+// pointer must come back, and the game must work again.
+static void focus_checks (POINT center)
+{
+	int		stop_mouse, stop_sound, start_mouse, start_sound;
+	float	yaw;
+	char	front[80] = "";
+
+	check ("pointer hidden while in play", wait_cursor (center, 0, 500));
+
+	hold_front = 0;
+	alt_tab_away ();
+
+	if (GetForegroundWindow ())
+		GetWindowTextA (GetForegroundWindow (), front, sizeof (front));
+
+	stop_mouse = wait_int (r_active, 0, 1500);
+	stop_sound = wait_int (r_quiet, 1, 1500);
+
+	check ("alt-tab leaves the game", GetForegroundWindow () != game);
+	check ("focus loss stops the mouse", stop_mouse);
+	check ("focus loss quiets the sound", stop_sound);
+
+	// put the game on top without the focus, so the pointer sits on it
+	SetWindowPos (game, HWND_TOP, 0, 0, 0, 0,
+		SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+	check ("pointer comes back", wait_cursor (center, 1, 1000));
+
+	check ("alt-tab comes back to the game", force_foreground ());
+	hold_front = 1;
+
+	start_mouse = wait_int (r_active, 1, 1500);
+	start_sound = wait_int (r_quiet, 0, 1500);
+
+	check ("focus regain starts the mouse", start_mouse);
+	check ("focus regain starts the sound", start_sound);
+	check ("pointer hidden again", wait_cursor (center, 0, 500));
+
+	printf ("info: %s focus mouse %d %d, quiet %d %d, refocus %d, front \"%s\"\n",
+		mode, stop_mouse, start_mouse, stop_sound, start_sound, refocus, front);
+	fflush (stdout);
+
+	yaw = read_yaw ();
+	move (center, 150, 0, 3);
+	check ("view turns after focus regain", fabs (read_yaw () - yaw) > 10);
+}
+
 static int run_checks (void)
 {
 	POINT	center;
@@ -469,10 +648,9 @@ static int run_checks (void)
 	center.y = cr.bottom / 2;
 	ClientToScreen (game, &center);
 
-	// The pointer can be far from the middle, and then the first measured
-	// step would not be 150 pixels. Move it in first and let the game settle.
-	SetCursorPos (center.x, center.y);
-	pump (300);
+	// The pointer can be far from the middle, and the first measured step
+	// after a window change can be lost. Wait for the game to recenter it.
+	check ("mouse recenters the pointer", mouse_ready (center));
 
 	level_view (center);
 
@@ -535,6 +713,7 @@ static int run_checks (void)
 	check ("holding keeps firing", shells2 <= shells1 - 2);
 
 	key_checks ();
+	focus_checks (center);
 
 	return 1;
 }
@@ -542,6 +721,7 @@ static int run_checks (void)
 // Close the game and make sure it is gone, so the next run starts clean.
 static void close_game (void)
 {
+	hold_front = 0;
 	PostMessageA (game, WM_CLOSE, 0, 0);
 	if (WaitForSingleObject (proc, 5000) != WAIT_OBJECT_0)
 		TerminateProcess (proc, 1);
@@ -577,6 +757,7 @@ int main (int argc, char **argv)
 	r_forward = pair (syms, nsyms, "in_forward");
 	r_active = pair (syms, nsyms, "mouseactive");
 	r_entities = pair (syms, nsyms, "cl_entities");
+	r_quiet = pair (syms, nsyms, "vid_sound_quiet");
 
 	o_stats = pair (ofs, nofs, "stats");
 	o_view = pair (ofs, nofs, "viewangles");
@@ -585,7 +766,7 @@ int main (int argc, char **argv)
 	o_entity_origin = pair (ofs, nofs, "entity_origin");
 
 	if (r_cl < 0 || r_cls < 0 || r_dest < 0 || r_attack < 0 || r_mlook < 0 ||
-		r_forward < 0 || r_active < 0 || r_entities < 0 ||
+		r_forward < 0 || r_active < 0 || r_entities < 0 || r_quiet < 0 ||
 		o_stats < 0 || o_view < 0 || o_viewentity < 0 ||
 		o_entity_size <= 0 || o_entity_origin < 0)
 	{

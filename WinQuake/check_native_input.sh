@@ -2,8 +2,10 @@
 #
 # Drives the real mouse and keyboard against the native build and reports
 # PASS or FAIL: the view turns with the pointer, it looks up and down, the
-# buttons fire and hold, the wheel fires, and the console, escape and forward
-# keys work. The checks run twice: in a window and in borderless fullscreen.
+# buttons fire and hold, the wheel fires, the console, escape and forward keys
+# work, and an alt-tab away from the game and back stops the mouse and the
+# sound and brings the pointer back. The checks run twice: in a window and in
+# borderless fullscreen.
 #
 # The game window comes to the front and takes the mouse and keyboard for
 # about a minute and a half. Do not type or use the mouse while it runs.
@@ -154,7 +156,8 @@ add_sym () {
 	printf '%s=0x%x\n' "$1" $((0x$addr - 0x$IMAGE_BASE)) >> "$SYMS"
 }
 
-for s in cl cls key_dest in_attack in_mlook in_forward mouseactive cl_entities; do
+for s in cl cls key_dest in_attack in_mlook in_forward mouseactive cl_entities \
+	vid_sound_quiet; do
 	add_sym "$s"
 done
 
