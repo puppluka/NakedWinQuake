@@ -41,7 +41,10 @@ static HWND		game;
 static HANDLE	proc;
 static DWORD	pid;
 static HMODULE	base;
-static int		passed, failed, refocus;
+static int		passed, failed;
+static int		watch_focus;		// 1 while the input checks run
+static int		focus_reported;	// the focus failure is already printed
+static char		intruder[80];	// title of the window that took the focus
 
 static const char	*mode = "windowed";
 static int			r_cl, r_cls, r_dest, r_attack, r_mlook, r_forward;
@@ -62,8 +65,41 @@ static void fail (const char *name)
 	failed++;
 }
 
+// Report that the game did not come to the front, and name the window that
+// holds the focus instead.
+static void fail_front (const char *msg)
+{
+	HWND	fg = GetForegroundWindow ();
+	char	title[80] = "";
+
+	if (fg)
+		GetWindowTextA (fg, title, sizeof (title));
+
+	if (title[0])
+		printf ("FAIL  %-10s %s (\"%s\")\n", mode, msg, title);
+	else
+		printf ("FAIL  %-10s %s\n", mode, msg);
+	fflush (stdout);
+	failed++;
+}
+
 static void check (const char *name, int ok)
 {
+	// Another window took the focus, so the results do not count. Say which
+	// window it was, once, and drop the rest of the checks for this mode.
+	if (intruder[0])
+	{
+		if (!focus_reported)
+		{
+			focus_reported = 1;
+			printf ("FAIL  %-10s another window took the focus (\"%s\")\n",
+				mode, intruder);
+			fflush (stdout);
+			failed++;
+		}
+		return;
+	}
+
 	printf ("%s  %-10s %s\n", ok ? "PASS" : "FAIL", mode, name);
 	fflush (stdout);
 	if (ok)
@@ -166,8 +202,6 @@ static void grab_front (void)
 	if (fg == game)
 		return;
 
-	refocus++;
-
 	me = GetCurrentThreadId ();
 	ft = GetWindowThreadProcessId (fg, NULL);
 	gt = GetWindowThreadProcessId (game, NULL);
@@ -190,6 +224,25 @@ static void grab_front (void)
 // A flag for pump: 0 while the focus checks want the game to lose the focus.
 static int hold_front = 1;
 
+// Keep the game in front. While the input checks run, note the title of the
+// window that took the focus, so the run can stop and name it.
+static void keep_front (void)
+{
+	HWND fg;
+
+	if (!hold_front || !game)
+		return;
+
+	fg = GetForegroundWindow ();
+	if (fg == game)
+		return;
+
+	if (watch_focus)
+		GetWindowTextA (fg, intruder, sizeof (intruder));
+
+	grab_front ();
+}
+
 static void pump (int ms)
 {
 	DWORD start = GetTickCount ();
@@ -203,9 +256,7 @@ static void pump (int ms)
 			DispatchMessage (&msg);
 		}
 
-		if (hold_front && game && GetForegroundWindow () != game)
-			grab_front ();
-
+		keep_front ();
 		Sleep (10);
 	}
 }
@@ -473,6 +524,7 @@ static int watch_button (int rva, int ms, int want)
 	{
 		if ((read_int (rva) & 1) == want)
 			seen = 1;
+		keep_front ();
 		Sleep (10);
 	}
 
@@ -521,6 +573,9 @@ static void key_checks (void)
 	float	before[3], after[3];
 	float	dx, dy, dz, dist;
 	int		held;
+
+	if (focus_reported)
+		return;
 
 	tap (SCAN_BACKQUOTE, 0);
 	pump (500);
@@ -573,6 +628,9 @@ static void key_checks (void)
 	check ("forward key reaches the game", held);
 	check ("forward key moves the player", dist > 10);
 
+	if (focus_reported)
+		return;
+
 	// the wheel is bound to fire in the run folder's config.cfg
 	check ("wheel up fires", wheel_fires (WHEEL_DELTA));
 	check ("wheel down fires", wheel_fires (-WHEEL_DELTA));
@@ -584,15 +642,14 @@ static void focus_checks (POINT center)
 {
 	int		stop_mouse, stop_sound, start_mouse, start_sound;
 	float	yaw;
-	char	front[80] = "";
+
+	if (focus_reported)
+		return;
 
 	check ("pointer hidden while in play", wait_cursor (center, 0, 500));
 
 	hold_front = 0;
 	alt_tab_away ();
-
-	if (GetForegroundWindow ())
-		GetWindowTextA (GetForegroundWindow (), front, sizeof (front));
 
 	stop_mouse = wait_int (r_active, 0, 1500);
 	stop_sound = wait_int (r_quiet, 1, 1500);
@@ -616,8 +673,8 @@ static void focus_checks (POINT center)
 	check ("focus regain starts the sound", start_sound);
 	check ("pointer hidden again", wait_cursor (center, 0, 500));
 
-	printf ("info: %s focus mouse %d %d, quiet %d %d, refocus %d, front \"%s\"\n",
-		mode, stop_mouse, start_mouse, stop_sound, start_sound, refocus, front);
+	printf ("info: %s focus mouse %d %d, quiet %d %d\n", mode,
+		stop_mouse, start_mouse, stop_sound, start_sound);
 	fflush (stdout);
 
 	yaw = read_yaw ();
@@ -632,14 +689,18 @@ static int run_checks (void)
 	float	yaw0, yaw1, yaw2, yaw3, pitch0, pitch1, pitch2;
 	int		shells0, shells1, shells2, ammo0, ammo1, held, released;
 
+	intruder[0] = 0;
+	focus_reported = 0;
+
 	// do not move the pointer or click while another program is in front
 	if (!force_foreground () || GetForegroundWindow () != game)
 	{
-		fail ("game window in front");
+		fail_front ("game window in front");
 		return 0;
 	}
 
 	check ("game window in front", 1);
+	watch_focus = 1;
 	check ("mouse grabbed", read_int (r_active) == 1);
 	check ("mouse look on", (read_int (r_mlook + KBUTTON_STATE) & 1) == 1);
 
@@ -651,6 +712,9 @@ static int run_checks (void)
 	// The pointer can be far from the middle, and the first measured step
 	// after a window change can be lost. Wait for the game to recenter it.
 	check ("mouse recenters the pointer", mouse_ready (center));
+
+	if (focus_reported)
+		return 1;
 
 	level_view (center);
 
@@ -683,6 +747,9 @@ static int run_checks (void)
 		yaw0, yaw1, yaw2, yaw3, pitch0, pitch1, pitch2);
 	fflush (stdout);
 
+	if (focus_reported)
+		return 1;
+
 	// one real click must fire one shell
 	shells0 = read_int (r_cl + o_stats + CL_SHELLS * 4);
 	ammo0 = read_int (r_cl + o_stats + CL_AMMO * 4);
@@ -712,7 +779,14 @@ static int run_checks (void)
 	check ("button release reaches the game", released);
 	check ("holding keeps firing", shells2 <= shells1 - 2);
 
+	if (focus_reported)
+		return 1;
+
 	key_checks ();
+
+	if (focus_reported)
+		return 1;
+
 	focus_checks (center);
 
 	return 1;
@@ -825,7 +899,7 @@ int main (int argc, char **argv)
 	pump (3000);
 	if (!force_foreground ())
 	{
-		fail ("game window in front (close other windows and try again)");
+		fail_front ("game window in front");
 		close_game ();
 		printf ("0 passed, 1 failed\n");
 		return 1;
