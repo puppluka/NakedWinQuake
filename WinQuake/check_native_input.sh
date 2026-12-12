@@ -4,8 +4,9 @@
 # PASS or FAIL: the view turns with the pointer, it looks up and down, the
 # buttons fire and hold, the wheel fires, the console, escape and forward keys
 # work, and an alt-tab away from the game and back stops the mouse and the
-# sound and brings the pointer back. The checks run twice: in a window and in
-# borderless fullscreen.
+# sound and brings the pointer back. A click on the inactive window must also
+# bring the mouse and the sound back, with no shot. The checks run twice: in a
+# window and in borderless fullscreen.
 #
 # The game window comes to the front and takes the mouse and keyboard for
 # about a minute and a half. Do not type or use the mouse while it runs.

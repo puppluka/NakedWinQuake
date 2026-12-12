@@ -44,6 +44,7 @@ static int		originalmouseparms[3], newmouseparms[3] = {0, 0, 1};
 
 unsigned int uiWheelMessage;
 qboolean	mouseactive;
+qboolean	mouse_ignore_press;	// the press that only activated the window
 qboolean		mouseinitialized;
 static qboolean	mouseparmsvalid, mouseactivatetoggle;
 static qboolean	mouseshowtoggle = 1;
@@ -552,6 +553,16 @@ void IN_MouseEvent (int mstate)
 
 	if (mouseactive && !dinput)
 	{
+		// the click that brought the window back must not fire, and the
+		// game moves the pointer on activation, so the press comes first
+		// with a move
+		if (mouse_ignore_press && (mstate & 7))
+		{
+			mouse_ignore_press = false;
+			mouse_oldbuttonstate = mstate;
+			return;
+		}
+
 	// perform button actions
 		for (i=0 ; i<mouse_buttons ; i++)
 		{
@@ -656,7 +667,11 @@ void IN_MouseMove (usercmd_t *cmd)
 			if ( (mstate_di & (1<<i)) &&
 				!(mouse_oldbuttonstate & (1<<i)) )
 			{
-				Key_Event (K_MOUSE1 + i, true);
+				// the click that brought the window back must not fire
+				if (mouse_ignore_press)
+					mouse_ignore_press = false;
+				else
+					Key_Event (K_MOUSE1 + i, true);
 			}
 
 			if ( !(mstate_di & (1<<i)) &&
@@ -664,8 +679,12 @@ void IN_MouseMove (usercmd_t *cmd)
 			{
 				Key_Event (K_MOUSE1 + i, false);
 			}
-		}	
-			
+				}
+
+		// the activating click can pass before the device is acquired
+		if (mouse_ignore_press && !mstate_di)
+			mouse_ignore_press = false;
+
 		mouse_oldbuttonstate = mstate_di;
 	}
 	else

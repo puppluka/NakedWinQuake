@@ -67,6 +67,7 @@ void IN_ActivateMouse(void);
 void IN_RestoreOriginalMouseState(void);
 void IN_SetQuakeMouseState(void);
 void IN_MouseEvent(int mstate);
+extern qboolean	mouse_ignore_press;	// the press that only activated the window
 
 extern qboolean	winsock_lib_initialized;
 

@@ -316,6 +316,11 @@ static LRESULT WINAPI WndProc (HWND hWnd, UINT msg, WPARAM wParam, LPARAM lParam
 		UpdateCursor ();
 		break;
 
+	case WM_MOUSEACTIVATE:
+		// the press that brings the window back must not fire a shot
+		mouse_ignore_press = true;
+		return MA_ACTIVATE;
+
 	case WM_ACTIVATE:
 		AppActivate (LOWORD (wParam) != WA_INACTIVE, (BOOL)HIWORD (wParam));
 		ClearAllStates ();

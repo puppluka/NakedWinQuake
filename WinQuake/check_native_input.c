@@ -53,7 +53,7 @@ static char		intruder[80];	// title of the window that took the focus
 static int		thief_mode;		// 1 in the self-test run that takes the focus
 static int		thief_live;		// 1 once the self-test window starts to take it
 static int		checks_here;		// checks printed in the current mode
-static HWND		thief_win;		// the window the self-test puts in front
+static HWND		side_win;		// a window of this program that holds the focus
 
 static const char	*mode = "windowed";
 static int			r_cl, r_cls, r_dest, r_attack, r_mlook, r_forward;
@@ -245,19 +245,21 @@ static void grab_front (void)
 		AttachThreadInput (me, ft, FALSE);
 }
 
-// ---------------------------------------------------------------- self-test
-// The self-test needs a window that takes the focus from the game. The window
-// lives in this program, so there is no other file to build.
+// ---------------------------------------------------------------- other window
+// The checks need a window of this program that takes the focus from the
+// game: the self-test uses one to make the named failure, and the click check
+// uses one that leaves the game visible. The window lives in this program, so
+// there is no other file to build.
 static const char *thief_title = "Focus Thief";
 
-static LRESULT CALLBACK thief_wnd (HWND h, UINT m, WPARAM w, LPARAM l)
+static LRESULT CALLBACK side_wnd (HWND h, UINT m, WPARAM w, LPARAM l)
 {
 	if (m == WM_PAINT)
 	{
 		PAINTSTRUCT	ps;
 		HDC			dc = BeginPaint (h, &ps);
 
-		TextOutA (dc, 20, 20, thief_title, (int)strlen (thief_title));
+		TextOutA (dc, 20, 20, "focus", 5);
 		EndPaint (h, &ps);
 		return 0;
 	}
@@ -265,38 +267,45 @@ static LRESULT CALLBACK thief_wnd (HWND h, UINT m, WPARAM w, LPARAM l)
 	return DefWindowProc (h, m, w, l);
 }
 
-static void thief_open (void)
+static void side_open (const char *title, int x, int y, int w, int h)
 {
 	WNDCLASSA wc;
 
-	if (thief_win)
+	if (side_win)
 		return;
 
 	ZeroMemory (&wc, sizeof (wc));
-	wc.lpfnWndProc = thief_wnd;
+	wc.lpfnWndProc = side_wnd;
 	wc.hInstance = GetModuleHandle (NULL);
-	wc.lpszClassName = "FocusThief";
+	wc.lpszClassName = "FocusSide";
 	wc.hCursor = LoadCursor (NULL, IDC_ARROW);
 	wc.hbrBackground = (HBRUSH)(COLOR_WINDOW + 1);
 	RegisterClassA (&wc);
 
-	thief_win = CreateWindowA ("FocusThief", thief_title, WS_OVERLAPPEDWINDOW,
-		80, 80, 320, 160, NULL, NULL, wc.hInstance, NULL);
-	if (thief_win)
-		ShowWindow (thief_win, SW_SHOW);
+	side_win = CreateWindowA ("FocusSide", title, WS_OVERLAPPEDWINDOW,
+		x, y, w, h, NULL, NULL, wc.hInstance, NULL);
+	if (side_win)
+		ShowWindow (side_win, SW_SHOW);
+}
+
+static void side_close (void)
+{
+	if (side_win)
+		DestroyWindow (side_win);
+	side_win = NULL;
 }
 
 // Ask for the front, the way a program that wants it would.
-static void thief_take (void)
+static void side_take (void)
 {
 	HWND	fg = GetForegroundWindow ();
 	DWORD	me = GetCurrentThreadId ();
 	DWORD	ft = fg ? GetWindowThreadProcessId (fg, NULL) : 0;
 	int		attached = ft && ft != me && AttachThreadInput (me, ft, TRUE);
 
-	BringWindowToTop (thief_win);
-	SetForegroundWindow (thief_win);
-	SetActiveWindow (thief_win);
+	BringWindowToTop (side_win);
+	SetForegroundWindow (side_win);
+	SetActiveWindow (side_win);
 
 	if (attached)
 		AttachThreadInput (me, ft, FALSE);
@@ -314,6 +323,14 @@ static int is_switch_ui (HWND w)
 	return !strcmp (cls, "TaskSwitcherWnd") ||
 		!strcmp (cls, "MultitaskingViewFrame") ||
 		!strcmp (cls, "XamlExplorerHostIslandWindow");
+}
+
+// True when the window under the point belongs to the game.
+static int game_under (POINT p)
+{
+	HWND w = WindowFromPoint (p);
+
+	return w && GetAncestor (w, GA_ROOT) == game;
 }
 
 // A flag for pump: 0 while the focus checks want the game to lose the focus.
@@ -337,8 +354,8 @@ static void keep_front (void)
 	{
 		if (fg == game)
 		{
-			thief_open ();
-			thief_take ();
+			side_open (thief_title, 80, 80, 320, 160);
+			side_take ();
 			return;
 		}
 	}
@@ -756,6 +773,7 @@ static void key_checks (void)
 static void focus_checks (POINT center)
 {
 	int		stop_mouse, stop_sound, start_mouse, start_sound;
+	int		shells0, shells1, ammo0, ammo1;
 	float	yaw;
 
 	check ("pointer hidden while in play", wait_cursor (center, 0, 500));
@@ -806,6 +824,46 @@ static void focus_checks (POINT center)
 	yaw = read_yaw ();
 	move (center, 150, 0, 3);
 	check ("view turns after focus regain", fabs (read_yaw () - yaw) > 10);
+
+	// A click on the inactive window must bring the focus back, and must not
+	// fire: the mouse starts on the click that activates the window. The game
+	// stays in front and a small window of this program takes the focus, so
+	// the game is visible but inactive while the click goes out.
+	watch_focus = 0;
+	hold_front = 0;
+
+	side_open ("Focus Target", GetSystemMetrics (SM_CXSCREEN) - 260,
+		GetSystemMetrics (SM_CYSCREEN) - 140, 240, 120);
+	side_take ();
+	check ("another window takes the focus", wait_int (r_active, 0, 1500));
+	check ("focus loss quiets the sound", wait_int (r_quiet, 1, 1500));
+
+	SetCursorPos (center.x, center.y);
+	pump (200);
+
+	check ("game window under the pointer", game_under (center));
+
+	shells0 = read_int (r_cl + o_stats + CL_SHELLS * 4);
+	ammo0 = read_int (r_cl + o_stats + CL_AMMO * 4);
+
+	mouse (MOUSEEVENTF_LEFTDOWN);
+	pump (150);
+	mouse (MOUSEEVENTF_LEFTUP);
+	pump (150);
+
+	check ("click to focus comes back", wait_int (r_active, 1, 2000));
+	check ("click to focus starts the sound", wait_int (r_quiet, 0, 2000));
+
+	pump (800);
+
+	shells1 = read_int (r_cl + o_stats + CL_SHELLS * 4);
+	ammo1 = read_int (r_cl + o_stats + CL_AMMO * 4);
+
+	check ("click to focus does not fire", shells1 == shells0 && ammo1 == ammo0);
+
+	side_close ();
+	hold_front = 1;
+	watch_focus = 1;
 }
 
 static int run_checks (void)
