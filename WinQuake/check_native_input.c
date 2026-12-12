@@ -861,6 +861,17 @@ static void focus_checks (POINT center)
 
 	check ("click to focus does not fire", shells1 == shells0 && ammo1 == ammo0);
 
+	// the ignore flag must cover only that press: the game has the focus
+	// again, so the next click must fire
+	mouse (MOUSEEVENTF_LEFTDOWN);
+	pump (150);
+	mouse (MOUSEEVENTF_LEFTUP);
+	pump (800);
+
+	check ("click after focus fires",
+		read_int (r_cl + o_stats + CL_SHELLS * 4) < shells1 ||
+		read_int (r_cl + o_stats + CL_AMMO * 4) < ammo1);
+
 	side_close ();
 	hold_front = 1;
 	watch_focus = 1;
