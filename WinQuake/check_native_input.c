@@ -43,7 +43,7 @@ static DWORD	pid;
 static HMODULE	base;
 static int		passed, failed;
 static int		watch_focus;		// 1 while the input checks run
-static int		focus_reported;	// the focus failure is already printed
+static int		focus_lost;		// the focus went to another window, and it is reported
 static char		intruder[80];	// title of the window that took the focus
 
 static const char	*mode = "windowed";
@@ -56,6 +56,25 @@ static void pass (const char *name)
 	printf ("PASS  %s\n", name);
 	fflush (stdout);
 	passed++;
+}
+
+// Another window took the focus, so the results do not count. Say which
+// window it was, once, and let the checks stop.
+static int	report_intruder (void)
+{
+	if (!intruder[0])
+		return 0;
+
+	if (!focus_lost)
+	{
+		focus_lost = 1;
+		printf ("FAIL  %-10s another window took the focus (\"%s\")\n",
+			mode, intruder);
+		fflush (stdout);
+		failed++;
+	}
+
+	return 1;
 }
 
 static void fail (const char *name)
@@ -86,20 +105,8 @@ static void fail_front (const char *where, const char *msg)
 
 static void check (const char *name, int ok)
 {
-	// Another window took the focus, so the results do not count. Say which
-	// window it was, once, and drop the rest of the checks for this mode.
-	if (intruder[0])
-	{
-		if (!focus_reported)
-		{
-			focus_reported = 1;
-			printf ("FAIL  %-10s another window took the focus (\"%s\")\n",
-				mode, intruder);
-			fflush (stdout);
-			failed++;
-		}
+	if (report_intruder ())
 		return;
-	}
 
 	printf ("%s  %-10s %s\n", ok ? "PASS" : "FAIL", mode, name);
 	fflush (stdout);
@@ -231,17 +238,20 @@ static void keep_front (void)
 {
 	HWND fg;
 
-	if (!hold_front || !game)
+	if (!game)
 		return;
 
 	fg = GetForegroundWindow ();
 	if (fg == game)
 		return;
 
+	// record the thief even while the game is let go, so a long stretch
+	// without the front still ends in one named failure
 	if (watch_focus)
 		GetWindowTextA (fg, intruder, sizeof (intruder));
 
-	grab_front ();
+	if (hold_front)
+		grab_front ();
 }
 
 static void pump (int ms)
@@ -316,6 +326,7 @@ static int wait_center (POINT center, int ms)
 	{
 		POINT p;
 
+		keep_front ();
 		GetCursorPos (&p);
 		if (abs (p.x - center.x) < 2 && abs (p.y - center.y) < 2)
 			return 1;
@@ -470,6 +481,7 @@ static int wait_cursor (POINT center, int want, int ms)
 
 	for (i = 0; i < ms / 20; i++)
 	{
+		keep_front ();
 		if (cursor_shown () == want)
 			return 1;
 		Sleep (20);
@@ -485,11 +497,13 @@ static int wait_int (int rva, int want, int ms)
 
 	for (i = 0; i < ms / 20; i++)
 	{
+		keep_front ();
 		if (read_int (rva) == want)
 			return 1;
 		Sleep (20);
 	}
 
+	keep_front ();
 	return read_int (rva) == want;
 }
 
@@ -575,7 +589,7 @@ static void key_checks (void)
 	float	dx, dy, dz, dist;
 	int		held;
 
-	if (focus_reported)
+	if (report_intruder ())
 		return;
 
 	tap (SCAN_BACKQUOTE, 0);
@@ -629,7 +643,7 @@ static void key_checks (void)
 	check ("forward key reaches the game", held);
 	check ("forward key moves the player", dist > 10);
 
-	if (focus_reported)
+	if (report_intruder ())
 		return;
 
 	// the wheel is bound to fire in the run folder's config.cfg
@@ -644,11 +658,14 @@ static void focus_checks (POINT center)
 	int		stop_mouse, stop_sound, start_mouse, start_sound;
 	float	yaw;
 
-	if (focus_reported)
-		return;
-
 	check ("pointer hidden while in play", wait_cursor (center, 0, 500));
 
+	if (report_intruder ())
+		return;
+
+	// take the focus away on purpose, so the window that gets it is not
+	// called a thief
+	watch_focus = 0;
 	hold_front = 0;
 	alt_tab_away ();
 
@@ -664,8 +681,13 @@ static void focus_checks (POINT center)
 		SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
 	check ("pointer comes back", wait_cursor (center, 1, 1000));
 
+	// the game must come back on its own; a third window in front is a thief
+	watch_focus = 1;
 	check ("alt-tab comes back to the game", force_foreground ());
 	hold_front = 1;
+
+	if (report_intruder ())
+		return;
 
 	start_mouse = wait_int (r_active, 1, 1500);
 	start_sound = wait_int (r_quiet, 0, 1500);
@@ -673,6 +695,9 @@ static void focus_checks (POINT center)
 	check ("focus regain starts the mouse", start_mouse);
 	check ("focus regain starts the sound", start_sound);
 	check ("pointer hidden again", wait_cursor (center, 0, 500));
+
+	if (report_intruder ())
+		return;
 
 	printf ("info: %s focus mouse %d %d, quiet %d %d\n", mode,
 		stop_mouse, start_mouse, stop_sound, start_sound);
@@ -691,7 +716,6 @@ static int run_checks (void)
 	int		shells0, shells1, shells2, ammo0, ammo1, held, released;
 
 	intruder[0] = 0;
-	focus_reported = 0;
 
 	// do not move the pointer or click while another program is in front
 	if (!force_foreground () || GetForegroundWindow () != game)
@@ -714,7 +738,7 @@ static int run_checks (void)
 	// after a window change can be lost. Wait for the game to recenter it.
 	check ("mouse recenters the pointer", mouse_ready (center));
 
-	if (focus_reported)
+	if (report_intruder ())
 		return 1;
 
 	level_view (center);
@@ -748,7 +772,7 @@ static int run_checks (void)
 		yaw0, yaw1, yaw2, yaw3, pitch0, pitch1, pitch2);
 	fflush (stdout);
 
-	if (focus_reported)
+	if (report_intruder ())
 		return 1;
 
 	// one real click must fire one shell
@@ -780,15 +804,18 @@ static int run_checks (void)
 	check ("button release reaches the game", released);
 	check ("holding keeps firing", shells2 <= shells1 - 2);
 
-	if (focus_reported)
+	if (report_intruder ())
 		return 1;
 
 	key_checks ();
 
-	if (focus_reported)
+	if (report_intruder ())
 		return 1;
 
 	focus_checks (center);
+
+	// a theft in the last moments of a mode must still be named
+	report_intruder ();
 
 	return 1;
 }
@@ -931,6 +958,15 @@ int main (int argc, char **argv)
 	mode = "windowed";
 	if (run_checks ())
 	{
+		// a stolen focus already stopped one mode with a named failure; a
+		// second mode would only fail for the same reason
+		if (focus_lost)
+		{
+			close_game ();
+			printf ("%d passed, %d failed\n", passed, failed);
+			return 1;
+		}
+
 		// the same checks again in borderless fullscreen
 		mode = "fullscreen";
 		if (set_fullscreen (1))
