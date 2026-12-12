@@ -164,7 +164,7 @@ void AppActivate (BOOL fActive, BOOL minimize)
 
 	// these keep the request even before the mouse is set up, because on
 	// Windows the mouse starts after the video
-	if (ActiveApp)
+	if (ActiveApp && !Minimized)
 		IN_ActivateMouse ();
 	else
 		IN_DeactivateMouse ();
@@ -311,9 +311,9 @@ static LRESULT WINAPI WndProc (HWND hWnd, UINT msg, WPARAM wParam, LPARAM lParam
 		break;
 
 	case WM_SIZE:
-		Minimized = (wParam == SIZE_MINIMIZED);
-		UpdateSound ();
-		UpdateCursor ();
+		// a minimized window must let the mouse and the sound go, even when
+		// Windows does not send the focus change
+		AppActivate (ActiveApp, wParam == SIZE_MINIMIZED);
 		break;
 
 	case WM_MOUSEACTIVATE:
@@ -370,6 +370,11 @@ static LRESULT WINAPI WndProc (HWND hWnd, UINT msg, WPARAM wParam, LPARAM lParam
 		break;
 
 	case WM_MOUSEWHEEL:
+		// Windows sends the wheel to the window under the pointer even when
+		// another window has the focus, and the game must not bind it then
+		if (!ActiveApp || Minimized)
+			break;
+
 		if ((short)HIWORD (wParam) > 0)
 		{
 			Key_Event (K_MWHEELUP, true);

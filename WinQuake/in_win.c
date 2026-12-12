@@ -117,7 +117,7 @@ static JOYINFOEX	ji;
 
 static HINSTANCE hInstDI;
 
-static qboolean	dinput;
+qboolean		dinput;		// 1 when the -dinput button path is on
 
 typedef struct MYDATA {
 	LONG  lX;                   // X axis goes here
@@ -366,7 +366,9 @@ qboolean IN_InitDInput (void)
 	}
 
 // register with DirectInput and get an IDirectInput to play with.
-	hr = iDirectInputCreate(global_hInstance, DIRECTINPUT_VERSION, &g_pdi, NULL);
+	// dinput.dll is the DirectX 5 library, and it rejects the version the
+	// current header asks for; dinput8.dll would take that one instead
+	hr = iDirectInputCreate(global_hInstance, 0x0500, &g_pdi, NULL);
 
 	if (FAILED(hr))
 	{

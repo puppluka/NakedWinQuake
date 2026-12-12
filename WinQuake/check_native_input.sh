@@ -9,7 +9,7 @@
 # fire. The checks run twice: in a window and in borderless fullscreen.
 #
 # The game window comes to the front and takes the mouse and keyboard for
-# about a minute and a half. Do not type or use the mouse while it runs.
+# about two minutes. Do not type or use the mouse while it runs.
 #
 # The game needs an id1 folder with pak0.pak. Point QUAKE_DATA at the folder
 # that holds pak0.pak, or at the folder above id1:
@@ -22,10 +22,16 @@
 #
 #   ./check_native_input.sh              build, then run the checks
 #   ./check_native_input.sh --no-build   use the last build in the temp folder
+#   ./check_native_input.sh --repeat 3   run three times, then show how often
+#                                        each check passed
 #
 # With --self-test the same run starts again, and a small window takes the
 # focus during the borderless fullscreen mode. The self-test passes only when
 # that run reports one named focus failure and stops.
+#
+# With --dinput the game starts on its DirectInput button path, and the check
+# confirms it. That path reads the real device, so the sent clicks cannot test
+# it.
 #
 set -u
 
@@ -37,6 +43,8 @@ RUN="$TMP/run"
 DATA="${QUAKE_DATA:-}"
 BUILD_IT=1
 SELFTEST=0
+DINPUT=0
+REPEAT=1
 skips=0
 
 while [ $# -gt 0 ]; do
@@ -45,10 +53,25 @@ while [ $# -gt 0 ]; do
 		DATA=$2; shift 2 ;;
 	--no-build) BUILD_IT=0; shift ;;
 	--self-test) SELFTEST=1; shift ;;
-	-h|--help) echo "usage: $0 [-d <id1 folder>] [--no-build] [--self-test]"; exit 0 ;;
+	--dinput) DINPUT=1; shift ;;
+	--repeat) [ $# -ge 2 ] || { echo "--repeat needs a count" >&2; exit 2; }
+		case $2 in ''|*[!0-9]*) echo "--repeat needs a number" >&2; exit 2 ;; esac
+		[ "$2" -ge 1 ] || { echo "--repeat needs 1 or more" >&2; exit 2; }
+		REPEAT=$2; shift 2 ;;
+	-h|--help) echo "usage: $0 [-d <id1 folder>] [--no-build] [--self-test] [--dinput] [--repeat N]"; exit 0 ;;
 	*) echo "unknown option: $1" >&2; exit 2 ;;
 	esac
 done
+
+if [ "$SELFTEST" -eq 1 ] && [ "$DINPUT" -eq 1 ]; then
+	echo "--self-test and --dinput do not go together" >&2
+	exit 2
+fi
+
+if [ "$REPEAT" -gt 1 ] && { [ "$SELFTEST" -eq 1 ] || [ "$DINPUT" -eq 1 ]; }; then
+	echo "--repeat does not go with --self-test or --dinput" >&2
+	exit 2
+fi
 
 skip () { echo "SKIP  $1"; skips=$((skips + 1)); }
 
@@ -164,7 +187,7 @@ add_sym () {
 }
 
 for s in cl cls key_dest in_attack in_mlook in_forward mouseactive cl_entities \
-	vid_sound_quiet; do
+	vid_sound_quiet dinput; do
 	add_sym "$s"
 done
 
@@ -228,34 +251,87 @@ for f in "$ID1"/*.[Pp][Aa][Kk]; do
 	[ -f "$f" ] && cp "$f" "$RUN/id1/"
 done
 
-# The game reads this file at startup. Bind the wheel to fire, so a wheel
-# notch has an effect the check can see.
-printf 'bind "MWHEELUP" "+attack"\nbind "MWHEELDOWN" "+attack"\n' \
-	> "$RUN/id1/config.cfg"
+# The game reads this file at startup. Bind the wheel and the other buttons
+# to fire, so each one has an effect the check can see. The game writes its
+# own copy when it quits, so every run starts from this one.
+write_config () {
+	printf 'bind "MWHEELUP" "+attack"\nbind "MWHEELDOWN" "+attack"\nbind "MOUSE2" "+attack"\nbind "MOUSE3" "+attack"\n' \
+		> "$RUN/id1/config.cfg"
+}
 
 if [ "$SELFTEST" -eq 1 ]; then
 	echo "native input self-test: a window takes the focus in borderless fullscreen, about two minutes"
 	ARG=--self-test
+elif [ "$DINPUT" -eq 1 ]; then
+	echo "native input check (DirectInput start-up): about half a minute"
+	ARG=--dinput
 else
-	echo "native input check: windowed and borderless fullscreen, about a minute and a half"
+	echo "native input check: windowed and borderless fullscreen, about two minutes"
 	ARG=
 fi
-OUT=$("$TMP/probe.exe" $ARG "$RUN/winquake.exe" "$RUN" "$SYMS" \
-	"$TMP/offsets.txt" 2>&1)
-rc=$?
-# the probe has its own summary; the script prints one with the skip count
-OUT=$(printf '%s\n' "$OUT" | grep -v '^[0-9]* passed, [0-9]* failed')
-printf '%s\n' "$OUT"
+if [ "$REPEAT" -gt 1 ]; then
+	rm -f "$TMP"/probe-run-*.log
+	echo "repeat: $REPEAT runs, about two minutes each"
+fi
 
-PASSED=$(printf '%s\n' "$OUT" | grep -c '^PASS  ')
-FAILED=$(printf '%s\n' "$OUT" | grep -c '^FAIL  ')
+total_passed=0
+total_failed=0
+run=1
+while [ "$run" -le "$REPEAT" ]; do
+	write_config
 
-# A crash or a killed window leaves no FAIL line of its own.
-if [ "$rc" -ne 0 ] && [ "$FAILED" -eq 0 ]; then
-	echo "FAIL  probe run (exit $rc)"
-	FAILED=1
+	if [ "$REPEAT" -gt 1 ]; then
+		echo
+		echo "run $run of $REPEAT"
+	fi
+
+	# Print the probe output while it runs, and keep a copy for the counts.
+	LOG="$TMP/probe-run-$run.log"
+	"$TMP/probe.exe" $ARG "$RUN/winquake.exe" "$RUN" "$SYMS" \
+		"$TMP/offsets.txt" 2>&1 | tee "$LOG"
+	rc=${PIPESTATUS[0]}
+	# the probe has its own summary; the script prints one with the skip count
+	OUT=$(grep -v '^[0-9]* passed, [0-9]* failed' "$LOG")
+
+	PASSED=$(printf '%s\n' "$OUT" | grep -c '^PASS  ')
+	FAILED=$(printf '%s\n' "$OUT" | grep -c '^FAIL  ')
+
+	# A crash or a killed window leaves no FAIL line of its own.
+	if [ "$rc" -ne 0 ] && [ "$FAILED" -eq 0 ]; then
+		echo "FAIL  probe run (exit $rc)"
+		FAILED=1
+	fi
+
+	total_passed=$((total_passed + PASSED))
+	total_failed=$((total_failed + FAILED))
+
+	if [ "$REPEAT" -gt 1 ]; then
+		echo "run $run: $PASSED passed, $FAILED failed"
+	fi
+
+	run=$((run + 1))
+done
+
+# How often each check passed, so a check that is not steady shows up.
+if [ "$REPEAT" -gt 1 ]; then
+	echo
+	echo "check pass count over $REPEAT runs:"
+	awk '
+	/^(PASS|FAIL)  / {
+		status = $1
+		$1 = ""
+		sub (/^ +/, "")
+		total[$0]++
+		if (status == "PASS")
+			ok[$0]++
+	}
+	END {
+		for (name in total)
+			printf "%d/%d  %s  %s\n", ok[name], total[name],
+				(ok[name] == total[name] ? "PASS" : "FAIL"), name
+	}' "$TMP"/probe-run-*.log | sort
 fi
 
 echo
-echo "$PASSED passed, $FAILED failed, $skips skipped"
-[ "$FAILED" -eq 0 ]
+echo "$total_passed passed, $total_failed failed, $skips skipped"
+[ "$total_failed" -eq 0 ]

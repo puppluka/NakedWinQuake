@@ -7,7 +7,7 @@
 // globals and a few struct offsets, so it can read the view angles, the
 // button state, the ammo and the player position.
 //
-// usage: check_native_input <exe> <workdir> <symbols> <offsets>
+// usage: check_native_input [--dinput] <exe> <workdir> <symbols> <offsets>
 //        check_native_input --self-test <exe> <workdir> <symbols> <offsets>
 //
 // The self-test starts the same run again with --thief. In that run a small
@@ -57,7 +57,7 @@ static HWND		side_win;		// a window of this program that holds the focus
 
 static const char	*mode = "windowed";
 static int			r_cl, r_cls, r_dest, r_attack, r_mlook, r_forward;
-static int			r_active, r_entities, r_quiet;
+static int			r_active, r_entities, r_quiet, r_dinput;
 static int			o_stats, o_view, o_viewentity, o_entity_size, o_entity_origin;
 
 static void pass (const char *name)
@@ -475,6 +475,19 @@ static void mouse (DWORD flags)
 	SendInput (1, &in, sizeof (in));
 }
 
+// A press and a release with no wait between them, like a quick tap.
+static void mouse_tap (void)
+{
+	INPUT in[2];
+
+	ZeroMemory (in, sizeof (in));
+	in[0].type = INPUT_MOUSE;
+	in[0].mi.dwFlags = MOUSEEVENTF_LEFTDOWN;
+	in[1].type = INPUT_MOUSE;
+	in[1].mi.dwFlags = MOUSEEVENTF_LEFTUP;
+	SendInput (2, in, sizeof (INPUT));
+}
+
 // One real wheel notch. A positive value is up.
 static void wheel (int delta)
 {
@@ -485,6 +498,28 @@ static void wheel (int delta)
 	in.mi.dwFlags = MOUSEEVENTF_WHEEL;
 	in.mi.mouseData = (DWORD)delta;
 	SendInput (1, &in, sizeof (in));
+}
+
+// One click of another button must fire one shell.
+static int button_fires (DWORD down, DWORD up)
+{
+	int shells = read_int (r_cl + o_stats + CL_SHELLS * 4);
+
+	mouse (down);
+	pump (150);
+	mouse (up);
+	pump (800);
+	return read_int (r_cl + o_stats + CL_SHELLS * 4) < shells;
+}
+
+// A quick tap must fire one shell.
+static int fast_click_fires (void)
+{
+	int shells = read_int (r_cl + o_stats + CL_SHELLS * 4);
+
+	mouse_tap ();
+	pump (800);
+	return read_int (r_cl + o_stats + CL_SHELLS * 4) < shells;
 }
 
 // One wheel notch must fire one shell.
@@ -519,6 +554,53 @@ static void tap (BYTE scan, int extended)
 	key_event (scan, extended, 0);
 	pump (60);
 	key_event (scan, extended, 1);
+}
+
+// The letters, digits and space this program types, and their scan codes.
+static const char type_chars[] = "abcdefghijklmnopqrstuvwxyz0123456789 ";
+static const BYTE type_scans[] =
+{
+	0x1E, 0x30, 0x2E, 0x20, 0x12, 0x21, 0x22, 0x23, 0x17, 0x24, 0x25, 0x26,
+	0x32, 0x31, 0x18, 0x19, 0x10, 0x13, 0x1F, 0x14, 0x16, 0x2F, 0x11, 0x2D,
+	0x15, 0x2C, 0x0B, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08, 0x09, 0x0A,
+	0x39
+};
+
+// Type a line into the console and press Enter.
+static void type_text (const char *s)
+{
+	for (; *s; s++)
+	{
+		const char	*p = strchr (type_chars, *s);
+		BYTE		scan;
+
+		if (!p)
+			continue;
+
+		scan = type_scans[p - type_chars];
+		key_event (scan, 0, 0);
+		pump (30);
+		key_event (scan, 0, 1);
+		pump (30);
+	}
+
+	key_event (0x1C, 0, 0);
+	pump (30);
+	key_event (0x1C, 0, 1);
+}
+
+// The give command sets the shell count, so both modes keep ammo for the fire
+// checks.
+static int top_up_shells (void)
+{
+	tap (SCAN_BACKQUOTE, 0);
+	pump (400);
+	type_text ("give s 40");
+	pump (500);
+	tap (SCAN_BACKQUOTE, 0);
+	pump (400);
+
+	return read_int (r_cl + o_stats + CL_SHELLS * 4) == 40;
 }
 
 // A real Alt+Enter, the key the game uses for fullscreen.
@@ -700,11 +782,11 @@ static void level_view (POINT center)
 
 // The console key, the escape key, the forward key and the wheel, with real
 // input.
-static void key_checks (void)
+static void key_checks (POINT center)
 {
 	float	before[3], after[3];
-	float	dx, dy, dz, dist;
-	int		held;
+	float	dx, dy, dz, dist = 0;
+	int		held = 0, i;
 
 	if (report_intruder ())
 		return;
@@ -731,28 +813,39 @@ static void key_checks (void)
 	if (read_int (r_dest) != 0)
 		return;
 
-	// hold forward for a moment and watch the player move
-	if (!read_origin (before))
+	// Hold forward for a moment and watch the player move. The player can
+	// stand against a wall, so turn around once and try again.
+	for (i = 0; i < 2; i++)
 	{
-		fail ("read the player position");
-		return;
+		if (!read_origin (before))
+		{
+			fail ("read the player position");
+			return;
+		}
+
+		key_event (SCAN_UPARROW, 1, 0);	// bound to forward
+		held = watch_button (r_forward + KBUTTON_STATE, 800, 1);
+		key_event (SCAN_UPARROW, 1, 1);
+		pump (400);
+
+		if (!read_origin (after))
+		{
+			fail ("read the player position");
+			return;
+		}
+
+		dx = after[0] - before[0];
+		dy = after[1] - before[1];
+		dz = after[2] - before[2];
+		dist = sqrtf (dx*dx + dy*dy + dz*dz);
+
+		if (dist > 10)
+			break;
+
+		// about 19 pointer steps turn the view by 180 degrees
+		move (center, 150, 0, 19);
+		pump (500);
 	}
-
-	key_event (SCAN_UPARROW, 1, 0);	// bound to forward
-	held = watch_button (r_forward + KBUTTON_STATE, 800, 1);
-	key_event (SCAN_UPARROW, 1, 1);
-	pump (400);
-
-	if (!read_origin (after))
-	{
-		fail ("read the player position");
-		return;
-	}
-
-	dx = after[0] - before[0];
-	dy = after[1] - before[1];
-	dz = after[2] - before[2];
-	dist = sqrtf (dx*dx + dy*dy + dz*dz);
 
 	printf ("info: %s forward moved %.1f units\n", mode, dist);
 	fflush (stdout);
@@ -773,8 +866,9 @@ static void key_checks (void)
 static void focus_checks (POINT center)
 {
 	int		stop_mouse, stop_sound, start_mouse, start_sound;
-	int		shells0, shells1, ammo0, ammo1;
-	float	yaw;
+	int		shells0, shells1, shells2, shells3, shells4, ammo0, ammo1, ammo2, ammo3, ammo4;
+	int		wheel_shells, wheel_ammo;
+	float	yaw, origin0[3], origin1[3], dx, dy, dz, dist;
 
 	check ("pointer hidden while in play", wait_cursor (center, 0, 500));
 
@@ -836,7 +930,7 @@ static void focus_checks (POINT center)
 		GetSystemMetrics (SM_CYSCREEN) - 140, 240, 120);
 	side_take ();
 	check ("another window takes the focus", wait_int (r_active, 0, 1500));
-	check ("focus loss quiets the sound", wait_int (r_quiet, 1, 1500));
+	check ("click to focus quiets the sound", wait_int (r_quiet, 1, 1500));
 
 	SetCursorPos (center.x, center.y);
 	pump (200);
@@ -846,10 +940,9 @@ static void focus_checks (POINT center)
 	shells0 = read_int (r_cl + o_stats + CL_SHELLS * 4);
 	ammo0 = read_int (r_cl + o_stats + CL_AMMO * 4);
 
-	mouse (MOUSEEVENTF_LEFTDOWN);
-	pump (150);
-	mouse (MOUSEEVENTF_LEFTUP);
-	pump (150);
+	// a quick tap on the inactive window must also bring it back
+	mouse_tap ();
+	pump (300);
 
 	check ("click to focus comes back", wait_int (r_active, 1, 2000));
 	check ("click to focus starts the sound", wait_int (r_quiet, 0, 2000));
@@ -863,6 +956,7 @@ static void focus_checks (POINT center)
 
 	// the ignore flag must cover only that press: the game has the focus
 	// again, so the next click must fire
+	check ("mouse recenters after focus", mouse_ready (center));
 	mouse (MOUSEEVENTF_LEFTDOWN);
 	pump (150);
 	mouse (MOUSEEVENTF_LEFTUP);
@@ -872,15 +966,231 @@ static void focus_checks (POINT center)
 		read_int (r_cl + o_stats + CL_SHELLS * 4) < shells1 ||
 		read_int (r_cl + o_stats + CL_AMMO * 4) < ammo1);
 
+	// The ignore flag must not outlive that click. Take the focus with the
+	// small window, press to activate the game, and take the focus away again
+	// while the button is still down. That press must not fire, and the next
+	// click must go.
+	side_take ();
+	check ("second window takes the focus", wait_int (r_active, 0, 1500));
+
+	// the pointer must not turn the view while the game is inactive
+	yaw = read_yaw ();
+	SetCursorPos (center.x + 150, center.y);
+	pump (300);
+	check ("view stays put while inactive", fabs (read_yaw () - yaw) < 1);
+	SetCursorPos (center.x, center.y);
+	pump (200);
+
+	// the wheel must not fire while the game is inactive
+	wheel_shells = read_int (r_cl + o_stats + CL_SHELLS * 4);
+	wheel_ammo = read_int (r_cl + o_stats + CL_AMMO * 4);
+	wheel (WHEEL_DELTA);
+	pump (700);
+	check ("wheel does not fire while inactive",
+		read_int (r_cl + o_stats + CL_SHELLS * 4) == wheel_shells &&
+		read_int (r_cl + o_stats + CL_AMMO * 4) == wheel_ammo);
+
+	shells2 = read_int (r_cl + o_stats + CL_SHELLS * 4);
+	ammo2 = read_int (r_cl + o_stats + CL_AMMO * 4);
+
+	mouse (MOUSEEVENTF_LEFTDOWN);
+	pump (150);
+	check ("press activates the game", wait_int (r_active, 1, 1500));
+	side_take ();
+	check ("focus leaves during the click", wait_int (r_active, 0, 1500));
+	mouse (MOUSEEVENTF_LEFTUP);
+	pump (200);
+
+	if (!force_foreground ())
+		fail ("front after a changed focus");
+	else
+	{
+		check ("mouse back after a changed focus", wait_int (r_active, 1, 2000));
+		pump (500);
+		mouse_ready (center);
+		check ("focus change during the click does not fire",
+			read_int (r_cl + o_stats + CL_SHELLS * 4) == shells2 &&
+			read_int (r_cl + o_stats + CL_AMMO * 4) == ammo2);
+
+		mouse (MOUSEEVENTF_LEFTDOWN);
+		pump (150);
+		mouse (MOUSEEVENTF_LEFTUP);
+		pump (800);
+
+		check ("click after a changed focus fires",
+			read_int (r_cl + o_stats + CL_SHELLS * 4) < shells2 ||
+			read_int (r_cl + o_stats + CL_AMMO * 4) < ammo2);
+	}
+
+	// A held button must not fire on the way out or on the way back: hold it,
+	// leave the game, and count the shots once it cannot fire any more.
+	mouse (MOUSEEVENTF_LEFTDOWN);
+	pump (300);
+	alt_tab_away ();
+	check ("focus leaves while the button is held", wait_int (r_active, 0, 1500));
+
+	shells3 = read_int (r_cl + o_stats + CL_SHELLS * 4);
+	ammo3 = read_int (r_cl + o_stats + CL_AMMO * 4);
+
+	mouse (MOUSEEVENTF_LEFTUP);
+	pump (300);
+
+	if (!force_foreground ())
+		fail ("front after a held button");
+	else
+	{
+		pump (500);
+		check ("button is up after the focus change",
+			(read_int (r_attack + KBUTTON_STATE) & 1) == 0);
+		check ("held button does not fire on return",
+			read_int (r_cl + o_stats + CL_SHELLS * 4) == shells3 &&
+			read_int (r_cl + o_stats + CL_AMMO * 4) == ammo3);
+	}
+
+	// A held key must not stay down either: hold forward, leave the game,
+	// release outside, and come back.
+	key_event (SCAN_UPARROW, 1, 0);
+	pump (300);
+	alt_tab_away ();
+	check ("focus leaves while the key is held", wait_int (r_active, 0, 1500));
+	key_event (SCAN_UPARROW, 1, 1);
+	pump (300);
+
+	if (!force_foreground ())
+		fail ("front after a held key");
+	else
+	{
+		pump (500);
+		check ("forward key is up after the focus change",
+			(read_int (r_forward + KBUTTON_STATE) & 1) == 0);
+
+		if (!read_origin (origin0))
+			fail ("read the player position");
+		else
+		{
+			pump (500);
+
+			if (!read_origin (origin1))
+				fail ("read the player position");
+			else
+			{
+				dx = origin1[0] - origin0[0];
+				dy = origin1[1] - origin0[1];
+				dz = origin1[2] - origin0[2];
+				dist = sqrtf (dx*dx + dy*dy + dz*dz);
+				check ("held key does not move the player on return", dist < 10);
+			}
+		}
+	}
+
+	// The ignore flag must cover the right button as well: a right press on
+	// the inactive window must bring the focus back without a shot.
+	side_take ();
+	check ("second window takes the focus again", wait_int (r_active, 0, 1500));
+
+	shells4 = read_int (r_cl + o_stats + CL_SHELLS * 4);
+	ammo4 = read_int (r_cl + o_stats + CL_AMMO * 4);
+
+	mouse (MOUSEEVENTF_RIGHTDOWN);
+	pump (150);
+	mouse (MOUSEEVENTF_RIGHTUP);
+	pump (150);
+
+	check ("right click to focus comes back", wait_int (r_active, 1, 2000));
+	pump (800);
+
+	check ("right click to focus does not fire",
+		read_int (r_cl + o_stats + CL_SHELLS * 4) == shells4 &&
+		read_int (r_cl + o_stats + CL_AMMO * 4) == ammo4);
+
 	side_close ();
 	hold_front = 1;
 	watch_focus = 1;
 }
 
+// The middle of the game picture, in screen coordinates.
+static POINT client_center (void)
+{
+	POINT	p;
+	RECT	cr;
+
+	GetClientRect (game, &cr);
+	p.x = cr.right / 2;
+	p.y = cr.bottom / 2;
+	ClientToScreen (game, &p);
+	return p;
+}
+
+// Move and grow the window, and check that the mouse and the view still work.
+static void window_checks (void)
+{
+	RECT	r0, r1;
+	POINT	center;
+	float	yaw;
+
+	GetWindowRect (game, &r0);
+	SetWindowPos (game, NULL, r0.left + 40, r0.top + 30, 0, 0,
+		SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
+	pump (600);
+
+	GetWindowRect (game, &r1);
+	check ("window moves", r1.left != r0.left || r1.top != r0.top);
+
+	center = client_center ();
+	mouse_ready (center);
+	check ("mouse grabbed after the window move", read_int (r_active) == 1);
+
+	yaw = read_yaw ();
+	move (center, 150, 0, 3);
+	check ("view turns after the window move", fabs (read_yaw () - yaw) > 10);
+
+	ShowWindow (game, SW_MAXIMIZE);
+	pump (800);
+	check ("window grows", IsZoomed (game) != 0);
+
+	center = client_center ();
+	mouse_ready (center);
+	check ("mouse grabbed after the window grows", read_int (r_active) == 1);
+
+	yaw = read_yaw ();
+	move (center, 150, 0, 3);
+	check ("view turns after the window grows", fabs (read_yaw () - yaw) > 10);
+
+	ShowWindow (game, SW_RESTORE);
+	pump (800);
+}
+
+// Minimize the window and bring it back, and check that the mouse, the sound
+// and the view still work.
+static void minimize_checks (void)
+{
+	POINT	center;
+	float	yaw;
+
+	ShowWindow (game, SW_MINIMIZE);
+	pump (500);
+	check ("window minimizes", IsIconic (game) != 0);
+	check ("minimize stops the mouse", wait_int (r_active, 0, 1500));
+	check ("minimize quiets the sound", wait_int (r_quiet, 1, 1500));
+
+	ShowWindow (game, SW_RESTORE);
+	pump (500);
+	check ("window comes back", force_foreground ());
+
+	check ("mouse comes back after minimize", wait_int (r_active, 1, 2000));
+	check ("sound comes back after minimize", wait_int (r_quiet, 0, 2000));
+
+	center = client_center ();
+	mouse_ready (center);
+
+	yaw = read_yaw ();
+	move (center, 150, 0, 3);
+	check ("view turns after minimize", fabs (read_yaw () - yaw) > 10);
+}
+
 static int run_checks (void)
 {
 	POINT	center;
-	RECT	cr;
 	float	yaw0, yaw1, yaw2, yaw3, pitch0, pitch1, pitch2;
 	int		shells0, shells1, shells2, ammo0, ammo1, held, released;
 
@@ -898,11 +1208,9 @@ static int run_checks (void)
 	watch_focus = 1;
 	check ("mouse grabbed", read_int (r_active) == 1);
 	check ("mouse look on", (read_int (r_mlook + KBUTTON_STATE) & 1) == 1);
+	check ("shells topped up", top_up_shells ());
 
-	GetClientRect (game, &cr);
-	center.x = cr.right / 2;
-	center.y = cr.bottom / 2;
-	ClientToScreen (game, &center);
+	center = client_center ();
 
 	// The pointer can be far from the middle, and the first measured step
 	// after a window change can be lost. Wait for the game to recenter it.
@@ -974,15 +1282,28 @@ static int run_checks (void)
 	check ("button release reaches the game", released);
 	check ("holding keeps firing", shells2 <= shells1 - 2);
 
+	// the other buttons must fire as well
+	check ("right click fires",
+		button_fires (MOUSEEVENTF_RIGHTDOWN, MOUSEEVENTF_RIGHTUP));
+	check ("middle click fires",
+		button_fires (MOUSEEVENTF_MIDDLEDOWN, MOUSEEVENTF_MIDDLEUP));
+	check ("fast click fires", fast_click_fires ());
+
 	if (report_intruder ())
 		return 1;
 
-	key_checks ();
+	key_checks (center);
 
 	if (report_intruder ())
 		return 1;
 
 	focus_checks (center);
+
+	if (!is_fullscreen ())
+	{
+		window_checks ();
+		minimize_checks ();
+	}
 
 	// a theft in the last moments of a mode must still be named
 	report_intruder ();
@@ -1156,8 +1477,15 @@ int main (int argc, char **argv)
 	STARTUPINFOA		si;
 	PROCESS_INFORMATION	pi;
 	char				cmd[512];
-	int					i, settled = 0;
+	int					i, settled = 0, use_dinput = 0;
 	float				yaw0;
+
+	if (argc >= 2 && !strcmp (argv[1], "--dinput"))
+	{
+		use_dinput = 1;
+		argv++;
+		argc--;
+	}
 
 	if (argc >= 2 && !strcmp (argv[1], "--self-test"))
 	{
@@ -1185,7 +1513,7 @@ int main (int argc, char **argv)
 
 	if (argc < 5)
 	{
-		printf ("usage: %s <exe> <workdir> <symbols> <offsets>\n", argv[0]);
+		printf ("usage: %s [--dinput] <exe> <workdir> <symbols> <offsets>\n", argv[0]);
 		return 2;
 	}
 
@@ -1206,6 +1534,7 @@ int main (int argc, char **argv)
 	r_active = pair (syms, nsyms, "mouseactive");
 	r_entities = pair (syms, nsyms, "cl_entities");
 	r_quiet = pair (syms, nsyms, "vid_sound_quiet");
+	r_dinput = pair (syms, nsyms, "dinput");
 
 	o_stats = pair (ofs, nofs, "stats");
 	o_view = pair (ofs, nofs, "viewangles");
@@ -1215,6 +1544,7 @@ int main (int argc, char **argv)
 
 	if (r_cl < 0 || r_cls < 0 || r_dest < 0 || r_attack < 0 || r_mlook < 0 ||
 		r_forward < 0 || r_active < 0 || r_entities < 0 || r_quiet < 0 ||
+		r_dinput < 0 ||
 		o_stats < 0 || o_view < 0 || o_viewentity < 0 ||
 		o_entity_size <= 0 || o_entity_origin < 0)
 	{
@@ -1223,7 +1553,8 @@ int main (int argc, char **argv)
 		return 1;
 	}
 
-	snprintf (cmd, sizeof (cmd), "\"%s\" -scale 3 +map e1m1", argv[1]);
+	snprintf (cmd, sizeof (cmd), "\"%s\" %s-scale 3 +map e1m1",
+		argv[1], use_dinput ? "-dinput " : "");
 	ZeroMemory (&si, sizeof (si)); si.cb = sizeof (si);
 	ZeroMemory (&pi, sizeof (pi));
 
@@ -1300,6 +1631,24 @@ int main (int argc, char **argv)
 	}
 
 	pass ("map ready (world still)");
+
+	printf ("info: direct input %d\n", read_int (r_dinput));
+	fflush (stdout);
+
+	if (use_dinput)
+	{
+		// DirectInput reads the real device and ignores the clicks this
+		// program sends, so this run only checks that the path starts.
+		if (read_int (r_dinput) == 1)
+			pass ("direct input is on");
+		else
+			fail ("direct input is on");
+
+		close_game ();
+
+		printf ("%d passed, %d failed\n", passed, failed);
+		return failed ? 1 : 0;
+	}
 
 	mode = "windowed";
 	if (run_checks ())
