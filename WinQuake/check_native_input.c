@@ -861,19 +861,39 @@ static void key_checks (POINT center)
 	check ("wheel down fires", wheel_fires (-WHEEL_DELTA));
 }
 
+// Distance the player moves in the next ms milliseconds. A read that fails
+// gives a negative value.
+static float travel (int ms)
+{
+	float	before[3], after[3];
+	float	dx, dy, dz;
+
+	if (!read_origin (before))
+		return -1;
+
+	pump (ms);
+
+	if (!read_origin (after))
+		return -1;
+
+	dx = after[0] - before[0];
+	dy = after[1] - before[1];
+	dz = after[2] - before[2];
+	return sqrtf (dx*dx + dy*dy + dz*dz);
+}
+
 // Alt+Tab away from the game and back: the mouse and the sound must stop, the
-// pointer must come back, and the game must work again.
-static void focus_checks (POINT center)
+// pointer must come back, and the game must work again. Returns 0 when another
+// window takes the focus.
+static int leave_return_checks (POINT center)
 {
 	int		stop_mouse, stop_sound, start_mouse, start_sound;
-	int		shells0, shells1, shells2, shells3, shells4, ammo0, ammo1, ammo2, ammo3, ammo4;
-	int		wheel_shells, wheel_ammo;
-	float	yaw, origin0[3], origin1[3], dx, dy, dz, dist;
+	float	yaw;
 
 	check ("pointer hidden while in play", wait_cursor (center, 0, 500));
 
 	if (report_intruder ())
-		return;
+		return 0;
 
 	// take the focus away on purpose, so the window that gets it is not
 	// called a thief
@@ -899,7 +919,7 @@ static void focus_checks (POINT center)
 	hold_front = 1;
 
 	if (report_intruder ())
-		return;
+		return 0;
 
 	start_mouse = wait_int (r_active, 1, 1500);
 	start_sound = wait_int (r_quiet, 0, 1500);
@@ -909,7 +929,7 @@ static void focus_checks (POINT center)
 	check ("pointer hidden again", wait_cursor (center, 0, 500));
 
 	if (report_intruder ())
-		return;
+		return 0;
 
 	printf ("info: %s focus mouse %d %d, quiet %d %d\n", mode,
 		stop_mouse, start_mouse, stop_sound, start_sound);
@@ -919,10 +939,17 @@ static void focus_checks (POINT center)
 	move (center, 150, 0, 3);
 	check ("view turns after focus regain", fabs (read_yaw () - yaw) > 10);
 
-	// A click on the inactive window must bring the focus back, and must not
-	// fire: the mouse starts on the click that activates the window. The game
-	// stays in front and a small window of this program takes the focus, so
-	// the game is visible but inactive while the click goes out.
+	return 1;
+}
+
+// A click on the inactive game window must bring the focus back, and must not
+// fire: the mouse starts on the click that activates the window. The game
+// stays in front and a small window of this program takes the focus, so the
+// game is visible but inactive while the click goes out.
+static void click_to_focus_checks (POINT center)
+{
+	int		shells, ammo;
+
 	watch_focus = 0;
 	hold_front = 0;
 
@@ -937,8 +964,8 @@ static void focus_checks (POINT center)
 
 	check ("game window under the pointer", game_under (center));
 
-	shells0 = read_int (r_cl + o_stats + CL_SHELLS * 4);
-	ammo0 = read_int (r_cl + o_stats + CL_AMMO * 4);
+	shells = read_int (r_cl + o_stats + CL_SHELLS * 4);
+	ammo = read_int (r_cl + o_stats + CL_AMMO * 4);
 
 	// a quick tap on the inactive window must also bring it back
 	mouse_tap ();
@@ -949,10 +976,9 @@ static void focus_checks (POINT center)
 
 	pump (800);
 
-	shells1 = read_int (r_cl + o_stats + CL_SHELLS * 4);
-	ammo1 = read_int (r_cl + o_stats + CL_AMMO * 4);
-
-	check ("click to focus does not fire", shells1 == shells0 && ammo1 == ammo0);
+	check ("click to focus does not fire",
+		read_int (r_cl + o_stats + CL_SHELLS * 4) == shells &&
+		read_int (r_cl + o_stats + CL_AMMO * 4) == ammo);
 
 	// the ignore flag must cover only that press: the game has the focus
 	// again, so the next click must fire
@@ -963,13 +989,16 @@ static void focus_checks (POINT center)
 	pump (800);
 
 	check ("click after focus fires",
-		read_int (r_cl + o_stats + CL_SHELLS * 4) < shells1 ||
-		read_int (r_cl + o_stats + CL_AMMO * 4) < ammo1);
+		read_int (r_cl + o_stats + CL_SHELLS * 4) < shells ||
+		read_int (r_cl + o_stats + CL_AMMO * 4) < ammo);
+}
 
-	// The ignore flag must not outlive that click. Take the focus with the
-	// small window, press to activate the game, and take the focus away again
-	// while the button is still down. That press must not fire, and the next
-	// click must go.
+// With the small window in front, the pointer and the wheel must do nothing.
+static void inactive_checks (POINT center)
+{
+	int		shells, ammo;
+	float	yaw;
+
 	side_take ();
 	check ("second window takes the focus", wait_int (r_active, 0, 1500));
 
@@ -982,16 +1011,24 @@ static void focus_checks (POINT center)
 	pump (200);
 
 	// the wheel must not fire while the game is inactive
-	wheel_shells = read_int (r_cl + o_stats + CL_SHELLS * 4);
-	wheel_ammo = read_int (r_cl + o_stats + CL_AMMO * 4);
+	shells = read_int (r_cl + o_stats + CL_SHELLS * 4);
+	ammo = read_int (r_cl + o_stats + CL_AMMO * 4);
 	wheel (WHEEL_DELTA);
 	pump (700);
 	check ("wheel does not fire while inactive",
-		read_int (r_cl + o_stats + CL_SHELLS * 4) == wheel_shells &&
-		read_int (r_cl + o_stats + CL_AMMO * 4) == wheel_ammo);
+		read_int (r_cl + o_stats + CL_SHELLS * 4) == shells &&
+		read_int (r_cl + o_stats + CL_AMMO * 4) == ammo);
+}
 
-	shells2 = read_int (r_cl + o_stats + CL_SHELLS * 4);
-	ammo2 = read_int (r_cl + o_stats + CL_AMMO * 4);
+// The ignore flag must not outlive the click. Take the focus with the small
+// window, press to activate the game, and take the focus away again while the
+// button is still down. That press must not fire, and the next click must go.
+static void ignore_press_checks (POINT center)
+{
+	int		shells, ammo;
+
+	shells = read_int (r_cl + o_stats + CL_SHELLS * 4);
+	ammo = read_int (r_cl + o_stats + CL_AMMO * 4);
 
 	mouse (MOUSEEVENTF_LEFTDOWN);
 	pump (150);
@@ -1009,8 +1046,8 @@ static void focus_checks (POINT center)
 		pump (500);
 		mouse_ready (center);
 		check ("focus change during the click does not fire",
-			read_int (r_cl + o_stats + CL_SHELLS * 4) == shells2 &&
-			read_int (r_cl + o_stats + CL_AMMO * 4) == ammo2);
+			read_int (r_cl + o_stats + CL_SHELLS * 4) == shells &&
+			read_int (r_cl + o_stats + CL_AMMO * 4) == ammo);
 
 		mouse (MOUSEEVENTF_LEFTDOWN);
 		pump (150);
@@ -1018,19 +1055,24 @@ static void focus_checks (POINT center)
 		pump (800);
 
 		check ("click after a changed focus fires",
-			read_int (r_cl + o_stats + CL_SHELLS * 4) < shells2 ||
-			read_int (r_cl + o_stats + CL_AMMO * 4) < ammo2);
+			read_int (r_cl + o_stats + CL_SHELLS * 4) < shells ||
+			read_int (r_cl + o_stats + CL_AMMO * 4) < ammo);
 	}
+}
 
-	// A held button must not fire on the way out or on the way back: hold it,
-	// leave the game, and count the shots once it cannot fire any more.
+// A held button must not fire on the way out or on the way back: hold it,
+// leave the game, and count the shots once it cannot fire any more.
+static void held_button_checks (void)
+{
+	int		shells, ammo;
+
 	mouse (MOUSEEVENTF_LEFTDOWN);
 	pump (300);
 	alt_tab_away ();
 	check ("focus leaves while the button is held", wait_int (r_active, 0, 1500));
 
-	shells3 = read_int (r_cl + o_stats + CL_SHELLS * 4);
-	ammo3 = read_int (r_cl + o_stats + CL_AMMO * 4);
+	shells = read_int (r_cl + o_stats + CL_SHELLS * 4);
+	ammo = read_int (r_cl + o_stats + CL_AMMO * 4);
 
 	mouse (MOUSEEVENTF_LEFTUP);
 	pump (300);
@@ -1043,12 +1085,17 @@ static void focus_checks (POINT center)
 		check ("button is up after the focus change",
 			(read_int (r_attack + KBUTTON_STATE) & 1) == 0);
 		check ("held button does not fire on return",
-			read_int (r_cl + o_stats + CL_SHELLS * 4) == shells3 &&
-			read_int (r_cl + o_stats + CL_AMMO * 4) == ammo3);
+			read_int (r_cl + o_stats + CL_SHELLS * 4) == shells &&
+			read_int (r_cl + o_stats + CL_AMMO * 4) == ammo);
 	}
+}
 
-	// A held key must not stay down either: hold forward, leave the game,
-	// release outside, and come back.
+// A held key must not stay down either: hold forward, leave the game, release
+// outside, and come back.
+static void held_key_checks (void)
+{
+	float	moved;
+
 	key_event (SCAN_UPARROW, 1, 0);
 	pump (300);
 	alt_tab_away ();
@@ -1064,32 +1111,25 @@ static void focus_checks (POINT center)
 		check ("forward key is up after the focus change",
 			(read_int (r_forward + KBUTTON_STATE) & 1) == 0);
 
-		if (!read_origin (origin0))
+		moved = travel (500);
+		if (moved < 0)
 			fail ("read the player position");
 		else
-		{
-			pump (500);
-
-			if (!read_origin (origin1))
-				fail ("read the player position");
-			else
-			{
-				dx = origin1[0] - origin0[0];
-				dy = origin1[1] - origin0[1];
-				dz = origin1[2] - origin0[2];
-				dist = sqrtf (dx*dx + dy*dy + dz*dz);
-				check ("held key does not move the player on return", dist < 10);
-			}
-		}
+			check ("held key does not move the player on return", moved < 10);
 	}
+}
 
-	// The ignore flag must cover the right button as well: a right press on
-	// the inactive window must bring the focus back without a shot.
+// The ignore flag must cover the right button as well: a right press on the
+// inactive window must bring the focus back without a shot.
+static void right_click_checks (void)
+{
+	int		shells, ammo;
+
 	side_take ();
 	check ("second window takes the focus again", wait_int (r_active, 0, 1500));
 
-	shells4 = read_int (r_cl + o_stats + CL_SHELLS * 4);
-	ammo4 = read_int (r_cl + o_stats + CL_AMMO * 4);
+	shells = read_int (r_cl + o_stats + CL_SHELLS * 4);
+	ammo = read_int (r_cl + o_stats + CL_AMMO * 4);
 
 	mouse (MOUSEEVENTF_RIGHTDOWN);
 	pump (150);
@@ -1100,8 +1140,24 @@ static void focus_checks (POINT center)
 	pump (800);
 
 	check ("right click to focus does not fire",
-		read_int (r_cl + o_stats + CL_SHELLS * 4) == shells4 &&
-		read_int (r_cl + o_stats + CL_AMMO * 4) == ammo4);
+		read_int (r_cl + o_stats + CL_SHELLS * 4) == shells &&
+		read_int (r_cl + o_stats + CL_AMMO * 4) == ammo);
+}
+
+// Alt+Tab out and back, the click to focus, the ignore flag, the input that is
+// held across a focus change, and the right button. Each step leaves the
+// window as the next one needs it.
+static void focus_checks (POINT center)
+{
+	if (!leave_return_checks (center))
+		return;
+
+	click_to_focus_checks (center);
+	inactive_checks (center);
+	ignore_press_checks (center);
+	held_button_checks ();
+	held_key_checks ();
+	right_click_checks ();
 
 	side_close ();
 	hold_front = 1;
