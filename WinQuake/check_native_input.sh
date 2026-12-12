@@ -22,6 +22,10 @@
 #   ./check_native_input.sh              build, then run the checks
 #   ./check_native_input.sh --no-build   use the last build in the temp folder
 #
+# With --self-test the same run starts again, and a small window takes the
+# focus during the borderless fullscreen mode. The self-test passes only when
+# that run reports one named focus failure and stops.
+#
 set -u
 
 cd "$(dirname "$0")" || exit 1
@@ -31,6 +35,7 @@ BUILD="$TMP/build"
 RUN="$TMP/run"
 DATA="${QUAKE_DATA:-}"
 BUILD_IT=1
+SELFTEST=0
 skips=0
 
 while [ $# -gt 0 ]; do
@@ -38,7 +43,8 @@ while [ $# -gt 0 ]; do
 	-d) [ $# -ge 2 ] || { echo "-d needs a folder" >&2; exit 2; }
 		DATA=$2; shift 2 ;;
 	--no-build) BUILD_IT=0; shift ;;
-	-h|--help) echo "usage: $0 [-d <id1 folder>] [--no-build]"; exit 0 ;;
+	--self-test) SELFTEST=1; shift ;;
+	-h|--help) echo "usage: $0 [-d <id1 folder>] [--no-build] [--self-test]"; exit 0 ;;
 	*) echo "unknown option: $1" >&2; exit 2 ;;
 	esac
 done
@@ -226,8 +232,14 @@ done
 printf 'bind "MWHEELUP" "+attack"\nbind "MWHEELDOWN" "+attack"\n' \
 	> "$RUN/id1/config.cfg"
 
-echo "native input check: windowed and borderless fullscreen, about a minute and a half"
-OUT=$("$TMP/probe.exe" "$RUN/winquake.exe" "$RUN" "$SYMS" \
+if [ "$SELFTEST" -eq 1 ]; then
+	echo "native input self-test: a window takes the focus in borderless fullscreen, about two minutes"
+	ARG=--self-test
+else
+	echo "native input check: windowed and borderless fullscreen, about a minute and a half"
+	ARG=
+fi
+OUT=$("$TMP/probe.exe" $ARG "$RUN/winquake.exe" "$RUN" "$SYMS" \
 	"$TMP/offsets.txt" 2>&1)
 rc=$?
 # the probe has its own summary; the script prints one with the skip count

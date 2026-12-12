@@ -8,6 +8,11 @@
 // button state, the ammo and the player position.
 //
 // usage: check_native_input <exe> <workdir> <symbols> <offsets>
+//        check_native_input --self-test <exe> <workdir> <symbols> <offsets>
+//
+// The self-test starts the same run again with --thief. In that run a small
+// window of this program takes the focus during the fullscreen mode, and the
+// self-test passes only when the run names that window once and stops.
 //
 // Each file has one "name=value" line. The symbols file holds hex addresses
 // as "name=0x1234", the offsets file holds decimal byte offsets.
@@ -45,6 +50,10 @@ static int		passed, failed;
 static int		watch_focus;		// 1 while the input checks run
 static int		focus_lost;		// the focus went to another window, and it is reported
 static char		intruder[80];	// title of the window that took the focus
+static int		thief_mode;		// 1 in the self-test run that takes the focus
+static int		thief_live;		// 1 once the self-test window starts to take it
+static int		checks_here;		// checks printed in the current mode
+static HWND		thief_win;		// the window the self-test puts in front
 
 static const char	*mode = "windowed";
 static int			r_cl, r_cls, r_dest, r_attack, r_mlook, r_forward;
@@ -70,6 +79,7 @@ static int	report_intruder (void)
 		focus_lost = 1;
 		printf ("FAIL  %-10s another window took the focus (\"%s\")\n",
 			mode, intruder);
+		printf ("note: %s run stopped\n", mode);
 		fflush (stdout);
 		failed++;
 	}
@@ -114,6 +124,12 @@ static void check (const char *name, int ok)
 		passed++;
 	else
 		failed++;
+
+	// the self-test lets its window act in the middle of the fullscreen
+	// checks, which leaves a long stretch of checks that must not run
+	checks_here++;
+	if (thief_mode && !strcmp (mode, "fullscreen") && checks_here == 7)
+		thief_live = 1;
 }
 
 static int load_pairs (const char *path, pair_t *list, int *count, int max)
@@ -229,6 +245,77 @@ static void grab_front (void)
 		AttachThreadInput (me, ft, FALSE);
 }
 
+// ---------------------------------------------------------------- self-test
+// The self-test needs a window that takes the focus from the game. The window
+// lives in this program, so there is no other file to build.
+static const char *thief_title = "Focus Thief";
+
+static LRESULT CALLBACK thief_wnd (HWND h, UINT m, WPARAM w, LPARAM l)
+{
+	if (m == WM_PAINT)
+	{
+		PAINTSTRUCT	ps;
+		HDC			dc = BeginPaint (h, &ps);
+
+		TextOutA (dc, 20, 20, thief_title, (int)strlen (thief_title));
+		EndPaint (h, &ps);
+		return 0;
+	}
+
+	return DefWindowProc (h, m, w, l);
+}
+
+static void thief_open (void)
+{
+	WNDCLASSA wc;
+
+	if (thief_win)
+		return;
+
+	ZeroMemory (&wc, sizeof (wc));
+	wc.lpfnWndProc = thief_wnd;
+	wc.hInstance = GetModuleHandle (NULL);
+	wc.lpszClassName = "FocusThief";
+	wc.hCursor = LoadCursor (NULL, IDC_ARROW);
+	wc.hbrBackground = (HBRUSH)(COLOR_WINDOW + 1);
+	RegisterClassA (&wc);
+
+	thief_win = CreateWindowA ("FocusThief", thief_title, WS_OVERLAPPEDWINDOW,
+		80, 80, 320, 160, NULL, NULL, wc.hInstance, NULL);
+	if (thief_win)
+		ShowWindow (thief_win, SW_SHOW);
+}
+
+// Ask for the front, the way a program that wants it would.
+static void thief_take (void)
+{
+	HWND	fg = GetForegroundWindow ();
+	DWORD	me = GetCurrentThreadId ();
+	DWORD	ft = fg ? GetWindowThreadProcessId (fg, NULL) : 0;
+	int		attached = ft && ft != me && AttachThreadInput (me, ft, TRUE);
+
+	BringWindowToTop (thief_win);
+	SetForegroundWindow (thief_win);
+	SetActiveWindow (thief_win);
+
+	if (attached)
+		AttachThreadInput (me, ft, FALSE);
+}
+
+// True for the Alt+Tab window Windows shows for a moment after the probe
+// presses the keys. It is not another program, so it is not a thief.
+static int is_switch_ui (HWND w)
+{
+	char cls[64];
+
+	if (!GetClassNameA (w, cls, sizeof (cls)))
+		return 0;
+
+	return !strcmp (cls, "TaskSwitcherWnd") ||
+		!strcmp (cls, "MultitaskingViewFrame") ||
+		!strcmp (cls, "XamlExplorerHostIslandWindow");
+}
+
 // A flag for pump: 0 while the focus checks want the game to lose the focus.
 static int hold_front = 1;
 
@@ -242,12 +329,25 @@ static void keep_front (void)
 		return;
 
 	fg = GetForegroundWindow ();
-	if (fg == game)
+
+	// The self-test wants the focus to go away again and again. Take it with
+	// the window of this program, and let grab_front below bring the game
+	// back, so the run must name a window it did not choose.
+	if (thief_live)
+	{
+		if (fg == game)
+		{
+			thief_open ();
+			thief_take ();
+			return;
+		}
+	}
+	else if (fg == game)
 		return;
 
 	// record the thief even while the game is let go, so a long stretch
 	// without the front still ends in one named failure
-	if (watch_focus)
+	if (watch_focus && !is_switch_ui (fg))
 		GetWindowTextA (fg, intruder, sizeof (intruder));
 
 	if (hold_front)
@@ -716,6 +816,7 @@ static int run_checks (void)
 	int		shells0, shells1, shells2, ammo0, ammo1, held, released;
 
 	intruder[0] = 0;
+	checks_here = 0;
 
 	// do not move the pointer or click while another program is in front
 	if (!force_foreground () || GetForegroundWindow () != game)
@@ -829,6 +930,158 @@ static void close_game (void)
 		TerminateProcess (proc, 1);
 }
 
+// ---------------------------------------------------------------- self-test
+// Run the checks again, with a window that takes the focus during the
+// fullscreen mode, and pass only when that run names the window once and
+// stops.
+static void self_check (const char *name, int ok)
+{
+	printf ("%s  %-9s %s\n", ok ? "PASS" : "FAIL", "self-test", name);
+	fflush (stdout);
+	if (ok)
+		passed++;
+	else
+		failed++;
+}
+
+static int self_test (const char *self, const char *exe, const char *work,
+	const char *symbols, const char *offsets)
+{
+	STARTUPINFOA		si;
+	PROCESS_INFORMATION	pi;
+	SECURITY_ATTRIBUTES	sa;
+	char				tmp[MAX_PATH], path[MAX_PATH], cmd[1200];
+	char				*log = NULL, *line, *next, *summary = NULL;
+	HANDLE				out, in;
+	DWORD				got = 0, rc = 1, size;
+	int					named = 0, named_ok = 0;
+	int					stopped = 0, note_ok = 0, late_pass = 0, after = 0;
+
+	if (!GetTempPathA (sizeof (tmp), tmp))
+		tmp[0] = 0;
+	snprintf (path, sizeof (path), "%sinput-self-test-%lu.log", tmp,
+		(unsigned long)GetCurrentProcessId ());
+
+	sa.nLength = sizeof (sa);
+	sa.lpSecurityDescriptor = NULL;
+	sa.bInheritHandle = TRUE;
+
+	out = CreateFileA (path, GENERIC_WRITE, FILE_SHARE_READ, &sa,
+		CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
+	if (out == INVALID_HANDLE_VALUE)
+	{
+		self_check ("the log file", 0);
+		printf ("info: self-test log %s\n", path);
+		fflush (stdout);
+		return 1;
+	}
+
+	snprintf (cmd, sizeof (cmd), "\"%s\" --thief \"%s\" \"%s\" \"%s\" \"%s\"",
+		self, exe, work, symbols, offsets);
+
+	ZeroMemory (&si, sizeof (si)); si.cb = sizeof (si);
+	si.dwFlags = STARTF_USESTDHANDLES;
+	si.hStdOutput = out;
+	si.hStdError = out;
+	ZeroMemory (&pi, sizeof (pi));
+
+	if (!CreateProcessA (NULL, cmd, NULL, NULL, TRUE, CREATE_NO_WINDOW,
+		NULL, NULL, &si, &pi))
+	{
+		CloseHandle (out);
+		self_check ("the self-test run starts", 0);
+		printf ("info: self-test start error %lu\n", GetLastError ());
+		fflush (stdout);
+		DeleteFileA (path);
+		return 1;
+	}
+
+	CloseHandle (out);
+
+	if (WaitForSingleObject (pi.hProcess, 300000) != WAIT_OBJECT_0)
+		TerminateProcess (pi.hProcess, 1);
+	GetExitCodeProcess (pi.hProcess, &rc);
+	CloseHandle (pi.hThread);
+	CloseHandle (pi.hProcess);
+
+	in = CreateFileA (path, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE,
+		NULL, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
+	if (in != INVALID_HANDLE_VALUE)
+	{
+		size = GetFileSize (in, NULL);
+		if (size > 0 && size < 65536)
+		{
+			log = malloc (size + 1);
+			if (log && ReadFile (in, log, size, &got, NULL) && got == size)
+				log[size] = 0;
+			else
+			{
+				free (log);
+				log = NULL;
+			}
+		}
+		CloseHandle (in);
+	}
+
+	if (log)
+	{
+		for (line = log; *line; line = next)
+		{
+			size_t len;
+
+			next = strchr (line, '\n');
+			if (next)
+				*next++ = 0;
+
+			len = strlen (line);
+			if (len && line[len - 1] == '\r')
+				line[len - 1] = 0;
+
+			if (!strncmp (line, "FAIL", 4))
+			{
+				if (strstr (line, "another window took the focus"))
+				{
+					named++;
+					named_ok = strstr (line, "fullscreen") != NULL &&
+						strstr (line, thief_title) != NULL;
+					after = 1;
+				}
+			}
+			else if (!strncmp (line, "note:", 5))
+			{
+				if (after && strstr (line, "fullscreen") &&
+					strstr (line, "run stopped"))
+				{
+					stopped++;
+					note_ok = 1;
+				}
+			}
+			else if (after && !strncmp (line, "PASS", 4))
+				late_pass = 1;
+
+			if (after && strstr (line, "passed,") && strstr (line, "failed"))
+				summary = line;
+		}
+	}
+
+	self_check ("the window took the focus in fullscreen", named == 1 && named_ok);
+	self_check ("exactly one named focus failure", named == 1);
+	self_check ("the run stopped after it", rc == 1 && stopped == 1 && note_ok &&
+		!late_pass);
+
+	if (summary)
+		printf ("info: self-test run %s\n", summary);
+
+	if (failed)
+		printf ("info: self-test log %s\n", path);
+	else
+		DeleteFileA (path);
+
+	fflush (stdout);
+	free (log);
+	return failed ? 1 : 0;
+}
+
 int main (int argc, char **argv)
 {
 	STARTUPINFOA		si;
@@ -836,6 +1089,30 @@ int main (int argc, char **argv)
 	char				cmd[512];
 	int					i, settled = 0;
 	float				yaw0;
+
+	if (argc >= 2 && !strcmp (argv[1], "--self-test"))
+	{
+		if (argc < 6)
+		{
+			printf ("usage: %s --self-test <exe> <workdir> <symbols> <offsets>\n",
+				argv[0]);
+			return 2;
+		}
+		return self_test (argv[0], argv[2], argv[3], argv[4], argv[5]);
+	}
+
+	if (argc >= 2 && !strcmp (argv[1], "--thief"))
+	{
+		if (argc < 6)
+		{
+			printf ("usage: %s --thief <exe> <workdir> <symbols> <offsets>\n",
+				argv[0]);
+			return 2;
+		}
+		thief_mode = 1;
+		argv++;
+		argc--;
+	}
 
 	if (argc < 5)
 	{
