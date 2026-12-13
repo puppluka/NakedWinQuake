@@ -6,7 +6,10 @@
 # work, and an alt-tab away from the game and back stops the mouse and the
 # sound and brings the pointer back. A click on the inactive window must also
 # bring the mouse and the sound back, with no shot, and the next click must
-# fire. The checks run twice: in a window and in borderless fullscreen.
+# fire. The title bar is dragged and clicked, the right border resizes the
+# window, and the minimize button is clicked, all with the real pointer, and
+# none of them may fire. The checks run twice: in a window and in borderless
+# fullscreen.
 #
 # The game window comes to the front and takes the mouse and keyboard for
 # about two minutes. Do not type or use the mouse while it runs.

@@ -49,6 +49,7 @@ static struct {
 static qboolean		vid_active;
 static int			vid_locked;
 static qboolean		vid_sound_quiet;
+static qboolean		nc_press;		// a press on the frame took the focus back
 static qboolean		vid_fullscreen;
 static RECT			windowed_rect;
 static LONG			windowed_style;
@@ -144,7 +145,9 @@ system cursor count, so other programs keep their own pointer.
 */
 static void UpdateCursor (void)
 {
-	SetCursor ((ActiveApp && !Minimized) ? NULL : LoadCursor (NULL, IDC_ARROW));
+	// the pointer must stay visible while a press on the frame is in use
+	SetCursor ((ActiveApp && !Minimized && !nc_press) ? NULL :
+		LoadCursor (NULL, IDC_ARROW));
 }
 
 /*
@@ -163,9 +166,15 @@ void AppActivate (BOOL fActive, BOOL minimize)
 	UpdateSound ();
 
 	// these keep the request even before the mouse is set up, because on
-	// Windows the mouse starts after the video
+	// Windows the mouse starts after the video. A press on the frame keeps
+	// the pointer free, so the title bar and the border work.
 	if (ActiveApp && !Minimized)
-		IN_ActivateMouse ();
+	{
+		// a press on the frame keeps the pointer free, and the move or the
+		// resize needs the capture, so do not touch the mouse then
+		if (!nc_press)
+			IN_ActivateMouse ();
+	}
 	else
 		IN_DeactivateMouse ();
 
@@ -313,15 +322,46 @@ static LRESULT WINAPI WndProc (HWND hWnd, UINT msg, WPARAM wParam, LPARAM lParam
 	case WM_SIZE:
 		// a minimized window must let the mouse and the sound go, even when
 		// Windows does not send the focus change
+		if (wParam == SIZE_MINIMIZED)
+			nc_press = false;
 		AppActivate (ActiveApp, wParam == SIZE_MINIMIZED);
 		break;
 
 	case WM_MOUSEACTIVATE:
 		// the press that brings the window back must not fire a shot
-		mouse_ignore_press = true;
+		if (LOWORD (lParam) != HTCLIENT)
+		{
+			// the press is on the title bar or the border, so it does not
+			// reach the game and the pointer must stay free
+			nc_press = true;
+			mouse_ignore_press = false;
+		}
+		else
+			mouse_ignore_press = true;
 		return MA_ACTIVATE;
 
+	case WM_ENTERSIZEMOVE:
+		// the pointer belongs to the title bar or the border now. Do not drop
+		// the capture here: the move loop needs it for a resize.
+		nc_press = true;
+		UpdateCursor ();
+		break;
+
 	case WM_ACTIVATE:
+		// A press that brings the window back must not take the pointer until
+		// the button is up when the press is on the title bar or the border.
+		// The pointer must stay there for the move or the resize.
+		if (LOWORD (wParam) != WA_INACTIVE &&
+			(GetAsyncKeyState (VK_LBUTTON) & 0x8000))
+		{
+			POINT	pt;
+
+			GetCursorPos (&pt);
+			if (GetAncestor (WindowFromPoint (pt), GA_ROOT) == hWnd &&
+				SendMessage (hWnd, WM_NCHITTEST, 0,
+					MAKELPARAM (pt.x, pt.y)) != HTCLIENT)
+				nc_press = true;
+		}
 		AppActivate (LOWORD (wParam) != WA_INACTIVE, (BOOL)HIWORD (wParam));
 		ClearAllStates ();
 		break;
@@ -552,6 +592,22 @@ VID_Update
 void VID_Update (vrect_t *rects)
 {
 	(void)rects;
+
+	// A press on the frame that brought the window back can end without a
+	// move, and then Windows sends no end of the move to the game. Take the
+	// mouse here. The game does not draw while a move or a resize has the
+	// pointer, so this cannot run in the middle of one.
+	if (nc_press && !(GetKeyState (VK_LBUTTON) & 0x8000))
+	{
+		nc_press = false;
+		// the press that brought the window back is over, so the next one
+		// must fire
+		mouse_ignore_press = false;
+		if (GetForegroundWindow () == mainwindow && !Minimized)
+			AppActivate (TRUE, FALSE);
+		else
+			UpdateCursor ();
+	}
 
 	UpdateWindowRect ();
 	DrawFrame ();

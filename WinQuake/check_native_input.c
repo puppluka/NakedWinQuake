@@ -1,7 +1,9 @@
 // check_native_input.c -- drives the real mouse and keyboard against a
 // running native build and reports PASS or FAIL for each check. The checks
 // run once in a window and once in borderless fullscreen, and they include an
-// alt-tab away from the game and back.
+// alt-tab away from the game and back. The windowed run also drags the title
+// bar, clicks it, resizes from the border and clicks the minimize button with
+// the real pointer.
 //
 // Start it from check_native_input.sh. It needs the addresses of a few game
 // globals and a few struct offsets, so it can read the view angles, the
@@ -1177,57 +1179,451 @@ static POINT client_center (void)
 	return p;
 }
 
-// Move and grow the window, and check that the mouse and the view still work.
-static void window_checks (void)
+// ---------------------------------------------------------------- frame input
+// The title bar, the border and the minimize box, used with the real pointer.
+// The game holds the pointer inside its picture while it is in front, so each
+// step first lets the pointer go and puts the game on top without the focus.
+// A real click on the frame then takes the game back.
+
+// The hit test code Windows gives for a point of the game window.
+static int hit_test (POINT p)
 {
-	RECT	r0, r1;
-	POINT	center;
-	float	yaw;
-
-	GetWindowRect (game, &r0);
-	SetWindowPos (game, NULL, r0.left + 40, r0.top + 30, 0, 0,
-		SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
-	pump (600);
-
-	GetWindowRect (game, &r1);
-	check ("window moves", r1.left != r0.left || r1.top != r0.top);
-
-	center = client_center ();
-	mouse_ready (center);
-	check ("mouse grabbed after the window move", read_int (r_active) == 1);
-
-	yaw = read_yaw ();
-	move (center, 150, 0, 3);
-	check ("view turns after the window move", fabs (read_yaw () - yaw) > 10);
-
-	ShowWindow (game, SW_MAXIMIZE);
-	pump (800);
-	check ("window grows", IsZoomed (game) != 0);
-
-	center = client_center ();
-	mouse_ready (center);
-	check ("mouse grabbed after the window grows", read_int (r_active) == 1);
-
-	yaw = read_yaw ();
-	move (center, 150, 0, 3);
-	check ("view turns after the window grows", fabs (read_yaw () - yaw) > 10);
-
-	ShowWindow (game, SW_RESTORE);
-	pump (800);
+	return (int)SendMessage (game, WM_NCHITTEST, 0, MAKELPARAM (p.x, p.y));
 }
 
-// Minimize the window and bring it back, and check that the mouse, the sound
-// and the view still work.
+// The middle of the first run of points that Windows calls want, scanning
+// from x0 to x1 on the line y. A point on the edge of a frame area can change
+// its hit test from one pixel to the next, so a test presses the middle.
+static int find_hit (int x0, int x1, int y, int want, POINT *out)
+{
+	int		x, step, first = 0, run = 0;
+	POINT	p;
+
+	step = (x1 >= x0) ? 1 : -1;
+	p.y = y;
+
+	for (x = x0; ; x += step)
+	{
+		p.x = x;
+
+		if (hit_test (p) == want)
+		{
+			if (!run)
+				first = x;
+			run++;
+		}
+		else
+		{
+			if (run >= 3)
+			{
+				out->x = (first + x - step) / 2;
+				out->y = y;
+				return 1;
+			}
+			run = 0;
+		}
+
+		if (x == x1)
+			break;
+	}
+
+	if (run >= 3)
+	{
+		out->x = (first + x1) / 2;
+		out->y = y;
+		return 1;
+	}
+
+	return 0;
+}
+
+// A point in the middle of the title bar, clear of the buttons at the right.
+static int caption_point (POINT *out)
+{
+	RECT	r;
+	int		y;
+
+	GetWindowRect (game, &r);
+	y = r.top + GetSystemMetrics (SM_CYFRAME) +
+		GetSystemMetrics (SM_CYCAPTION) / 2;
+
+	return find_hit (r.left + (r.right - r.left) / 2, r.left + 60, y,
+		HTCAPTION, out);
+}
+
+// A point on the right border, at the middle of the window height.
+static int border_point (POINT *out)
+{
+	RECT	r;
+	int		y;
+
+	GetWindowRect (game, &r);
+	y = r.top + (r.bottom - r.top) / 2;
+
+	return find_hit (r.right - 1, r.right - 40, y, HTRIGHT, out);
+}
+
+// A point on the minimize button of the title bar, near the left side of the
+// button: the system can count the last pixels of the frame as the next one.
+static int minimize_point (POINT *out)
+{
+	RECT	r;
+	POINT	p;
+	int		x, y, run = 0, left = 0;
+
+	GetWindowRect (game, &r);
+	y = r.top + GetSystemMetrics (SM_CYFRAME) +
+		GetSystemMetrics (SM_CYCAPTION) / 2;
+	p.y = y;
+
+	for (x = r.right - 2; x > r.right - 200; x--)
+	{
+		p.x = x;
+		if (hit_test (p) == HTMINBUTTON)
+		{
+			left = x;
+			run++;
+		}
+		else if (run)
+			break;
+	}
+
+	if (run < 10)
+		return 0;
+
+	out->x = left + 5;
+	out->y = y;
+	return hit_test (*out) == HTMINBUTTON;
+}
+
+static int pointer_to (int x, int y);
+static void frame_done (void);
+
+// Let the pointer go and put the game above the other windows without the
+// focus, so its frame is under the pointer while this program keeps the focus.
+static int frame_ready (POINT target)
+{
+	watch_focus = 0;
+	hold_front = 0;
+
+	// a button held down from an earlier step keeps the pointer still
+	if (GetAsyncKeyState (VK_LBUTTON) & 0x8000)
+		mouse (MOUSEEVENTF_LEFTUP);
+	if (GetAsyncKeyState (VK_RBUTTON) & 0x8000)
+		mouse (MOUSEEVENTF_RIGHTUP);
+	if (GetAsyncKeyState (VK_MBUTTON) & 0x8000)
+		mouse (MOUSEEVENTF_MIDDLEUP);
+
+	side_open ("Frame Target", 20, 20, 200, 100);
+	side_take ();
+
+	SetWindowPos (game, HWND_TOP, 0, 0, 0, 0,
+		SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+	pump (300);
+
+	if (GetForegroundWindow () != side_win || !wait_int (r_active, 0, 1500) ||
+		!pointer_to (target.x, target.y))
+	{
+		frame_done ();
+		return 0;
+	}
+
+	return 1;
+}
+
+static void frame_done (void)
+{
+	side_close ();
+	hold_front = 1;
+	watch_focus = 1;
+}
+
+// Put the real pointer on a screen point, and return 1 when it is there.
+// A plain move can be refused while another window takes the focus, so it is
+// tried a few times and then the real mouse is moved instead.
+static int pointer_to (int x, int y)
+{
+	POINT	c;
+	INPUT	in;
+	int		i;
+
+	for (i = 0; i < 5; i++)
+	{
+		SetCursorPos (x, y);
+		Sleep (20);
+		GetCursorPos (&c);
+		if (c.x == x && c.y == y)
+			return 1;
+	}
+
+	ZeroMemory (&in, sizeof (in));
+	in.type = INPUT_MOUSE;
+	in.mi.dx = x * 65535 / (GetSystemMetrics (SM_CXSCREEN) - 1);
+	in.mi.dy = y * 65535 / (GetSystemMetrics (SM_CYSCREEN) - 1);
+	in.mi.dwFlags = MOUSEEVENTF_MOVE | MOUSEEVENTF_ABSOLUTE;
+	SendInput (1, &in, sizeof (in));
+	Sleep (30);
+
+	GetCursorPos (&c);
+	return c.x == x && c.y == y;
+}
+
+// A real press, move and release on a point of the window frame. Returns 0
+// when the pointer cannot reach the point, and sends no input then.
+static int frame_drag (POINT from, int dx, int dy, int steps)
+{
+	int i;
+
+	if (!pointer_to (from.x, from.y))
+		return 0;
+
+	pump (100);
+
+	mouse (MOUSEEVENTF_LEFTDOWN);
+	pump (200);
+
+	for (i = 1; i <= steps; i++)
+	{
+		pointer_to (from.x + dx * i / steps, from.y + dy * i / steps);
+		pump (80);
+	}
+
+	mouse (MOUSEEVENTF_LEFTUP);
+	pump (400);
+	return 1;
+}
+
+// A real click on a point of the window frame. Returns 0 when the pointer
+// cannot reach the point.
+static int frame_click (POINT p)
+{
+	if (!pointer_to (p.x, p.y))
+		return 0;
+
+	pump (100);
+	mouse (MOUSEEVENTF_LEFTDOWN);
+	pump (120);
+	mouse (MOUSEEVENTF_LEFTUP);
+	pump (500);
+	return 1;
+}
+
+// Drag the title bar to move the window, click the title bar, and resize the
+// window from the right border. No step may fire, and the mouse and the view
+// must work after each one.
+static void window_checks (void)
+{
+	POINT	p, center;
+	RECT	r0, r1;
+	float	yaw;
+	int		shells, ammo, dx, dy, grew, ok;
+
+	// --- drag the title bar
+	if (!caption_point (&p))
+	{
+		fail ("title bar point");
+		return;
+	}
+
+	if (!frame_ready (p))
+	{
+		fail ("pointer on the title bar");
+		return;
+	}
+
+	GetWindowRect (game, &r0);
+	shells = read_int (r_cl + o_stats + CL_SHELLS * 4);
+	ammo = read_int (r_cl + o_stats + CL_AMMO * 4);
+
+	ok = game_under (p);
+	check ("title bar under the pointer", ok);
+	if (!ok)
+	{
+		frame_done ();
+		return;
+	}
+
+	if (!frame_drag (p, 60, 40, 6))
+	{
+		fail ("pointer on the title bar");
+		frame_done ();
+		return;
+	}
+
+	GetWindowRect (game, &r1);
+
+	dx = r1.left - r0.left;
+	dy = r1.top - r0.top;
+
+	check ("title bar drag moves the window",
+		abs (dx - 60) <= 25 && abs (dy - 40) <= 25);
+	check ("title bar drag does not fire",
+		read_int (r_cl + o_stats + CL_SHELLS * 4) == shells &&
+		read_int (r_cl + o_stats + CL_AMMO * 4) == ammo);
+
+	frame_done ();
+
+	center = client_center ();
+	mouse_ready (center);
+	check ("mouse grabbed after the title bar drag", read_int (r_active) == 1);
+
+	yaw = read_yaw ();
+	move (center, 150, 0, 3);
+	check ("view turns after the title bar drag", fabs (read_yaw () - yaw) > 10);
+
+	if (report_intruder ())
+		return;
+
+	// --- a click on the title bar, with no move
+	if (!caption_point (&p))
+	{
+		fail ("title bar point");
+		return;
+	}
+
+	if (!frame_ready (p))
+	{
+		fail ("pointer on the title bar");
+		return;
+	}
+
+	GetWindowRect (game, &r0);
+	shells = read_int (r_cl + o_stats + CL_SHELLS * 4);
+	ammo = read_int (r_cl + o_stats + CL_AMMO * 4);
+
+	ok = game_under (p);
+	check ("title bar under the pointer again", ok);
+	if (!ok)
+	{
+		frame_done ();
+		return;
+	}
+
+	if (!frame_click (p))
+	{
+		fail ("pointer on the title bar");
+		frame_done ();
+		return;
+	}
+
+	GetWindowRect (game, &r1);
+
+	check ("title bar click comes back", GetForegroundWindow () == game);
+	check ("title bar click does not move the window",
+		r1.left == r0.left && r1.top == r0.top);
+	check ("title bar click does not fire",
+		read_int (r_cl + o_stats + CL_SHELLS * 4) == shells &&
+		read_int (r_cl + o_stats + CL_AMMO * 4) == ammo);
+
+	frame_done ();
+
+	center = client_center ();
+	mouse_ready (center);
+	check ("mouse grabbed after the title bar click", read_int (r_active) == 1);
+
+	yaw = read_yaw ();
+	move (center, 150, 0, 3);
+	check ("view turns after the title bar click", fabs (read_yaw () - yaw) > 10);
+
+	if (report_intruder ())
+		return;
+
+	// --- resize from the right border
+	if (!border_point (&p))
+	{
+		fail ("border point");
+		return;
+	}
+
+	if (!frame_ready (p))
+	{
+		fail ("pointer on the border");
+		return;
+	}
+
+	GetWindowRect (game, &r0);
+	shells = read_int (r_cl + o_stats + CL_SHELLS * 4);
+	ammo = read_int (r_cl + o_stats + CL_AMMO * 4);
+
+	ok = game_under (p);
+	check ("border under the pointer", ok);
+	if (!ok)
+	{
+		frame_done ();
+		return;
+	}
+
+	if (!frame_drag (p, 80, 0, 6))
+	{
+		fail ("pointer on the border");
+		frame_done ();
+		return;
+	}
+
+	GetWindowRect (game, &r1);
+
+	grew = (r1.right - r1.left) - (r0.right - r0.left);
+
+	check ("border drag grows the window", grew > 40 && grew < 120);
+	check ("border drag does not fire",
+		read_int (r_cl + o_stats + CL_SHELLS * 4) == shells &&
+		read_int (r_cl + o_stats + CL_AMMO * 4) == ammo);
+
+	frame_done ();
+
+	center = client_center ();
+	mouse_ready (center);
+	check ("mouse grabbed after the resize", read_int (r_active) == 1);
+
+	yaw = read_yaw ();
+	move (center, 150, 0, 3);
+	check ("view turns after the resize", fabs (read_yaw () - yaw) > 10);
+}
+
+// Click the minimize button with the real pointer, then bring the window back
+// and check that the mouse, the sound and the view still work.
 static void minimize_checks (void)
 {
-	POINT	center;
+	POINT	p, center;
 	float	yaw;
+	int		shells, ammo, ok;
 
-	ShowWindow (game, SW_MINIMIZE);
-	pump (500);
+	if (!minimize_point (&p))
+	{
+		fail ("minimize button point");
+		return;
+	}
+
+	if (!frame_ready (p))
+	{
+		fail ("pointer on the minimize button");
+		return;
+	}
+
+	shells = read_int (r_cl + o_stats + CL_SHELLS * 4);
+	ammo = read_int (r_cl + o_stats + CL_AMMO * 4);
+
+	ok = game_under (p);
+	check ("minimize button under the pointer", ok);
+	if (!ok)
+	{
+		frame_done ();
+		return;
+	}
+
+	if (!frame_click (p))
+	{
+		fail ("pointer on the minimize button");
+		frame_done ();
+		return;
+	}
+
 	check ("window minimizes", IsIconic (game) != 0);
 	check ("minimize stops the mouse", wait_int (r_active, 0, 1500));
 	check ("minimize quiets the sound", wait_int (r_quiet, 1, 1500));
+	check ("minimize click does not fire",
+		read_int (r_cl + o_stats + CL_SHELLS * 4) == shells &&
+		read_int (r_cl + o_stats + CL_AMMO * 4) == ammo);
 
 	ShowWindow (game, SW_RESTORE);
 	pump (500);
@@ -1242,6 +1638,8 @@ static void minimize_checks (void)
 	yaw = read_yaw ();
 	move (center, 150, 0, 3);
 	check ("view turns after minimize", fabs (read_yaw () - yaw) > 10);
+
+	frame_done ();
 }
 
 static int run_checks (void)
