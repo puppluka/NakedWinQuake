@@ -3,7 +3,8 @@
 // run once in a window and once in borderless fullscreen, and they include an
 // alt-tab away from the game and back. The windowed run also drags the title
 // bar, clicks it, resizes from the border and clicks the minimize button with
-// the real pointer.
+// the real pointer. The setup for those steps is retried once when another
+// window takes the focus, and the log says why it failed.
 //
 // Start it from check_native_input.sh. It needs the addresses of a few game
 // globals and a few struct offsets, so it can read the view angles, the
@@ -1299,36 +1300,86 @@ static int minimize_point (POINT *out)
 static int pointer_to (int x, int y);
 static void frame_done (void);
 
+// Say why a frame setup failed, so a stolen focus is easy to see.
+static void frame_setup_note (int attempt, HWND fg, int active_ok, int ptr_ok,
+	POINT target)
+{
+	char	title[80] = "", cls[60] = "";
+	POINT	c;
+
+	if (fg != side_win)
+	{
+		if (fg)
+		{
+			GetWindowTextA (fg, title, sizeof (title));
+			GetClassNameA (fg, cls, sizeof (cls));
+		}
+
+		printf ("info: frame setup %d failed: the focus is \"%s\" "
+			"(class \"%s\"), not the test window\n", attempt, title, cls);
+	}
+	else if (!active_ok)
+	{
+		printf ("info: frame setup %d failed: the game is still active\n",
+			attempt);
+	}
+	else if (!ptr_ok)
+	{
+		GetCursorPos (&c);
+		printf ("info: frame setup %d failed: the pointer is at %ld,%ld, "
+			"not at %ld,%ld\n", attempt, (long)c.x, (long)c.y,
+			(long)target.x, (long)target.y);
+	}
+
+	fflush (stdout);
+}
+
 // Let the pointer go and put the game above the other windows without the
 // focus, so its frame is under the pointer while this program keeps the focus.
+// A window that takes the focus during the setup spoils it, so the setup is
+// tried once more, with the reason in the log.
 static int frame_ready (POINT target)
 {
+	HWND	fg;
+	int		try, active_ok, ptr_ok;
+
 	watch_focus = 0;
 	hold_front = 0;
 
-	// a button held down from an earlier step keeps the pointer still
-	if (GetAsyncKeyState (VK_LBUTTON) & 0x8000)
-		mouse (MOUSEEVENTF_LEFTUP);
-	if (GetAsyncKeyState (VK_RBUTTON) & 0x8000)
-		mouse (MOUSEEVENTF_RIGHTUP);
-	if (GetAsyncKeyState (VK_MBUTTON) & 0x8000)
-		mouse (MOUSEEVENTF_MIDDLEUP);
-
 	side_open ("Frame Target", 20, 20, 200, 100);
-	side_take ();
 
-	SetWindowPos (game, HWND_TOP, 0, 0, 0, 0,
-		SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
-	pump (300);
-
-	if (GetForegroundWindow () != side_win || !wait_int (r_active, 0, 1500) ||
-		!pointer_to (target.x, target.y))
+	for (try = 1; try <= 2; try++)
 	{
-		frame_done ();
-		return 0;
+		// a button held down from an earlier step keeps the pointer still
+		if (GetAsyncKeyState (VK_LBUTTON) & 0x8000)
+			mouse (MOUSEEVENTF_LEFTUP);
+		if (GetAsyncKeyState (VK_RBUTTON) & 0x8000)
+			mouse (MOUSEEVENTF_RIGHTUP);
+		if (GetAsyncKeyState (VK_MBUTTON) & 0x8000)
+			mouse (MOUSEEVENTF_MIDDLEUP);
+
+		side_take ();
+
+		SetWindowPos (game, HWND_TOP, 0, 0, 0, 0,
+			SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+		pump (300);
+
+		fg = GetForegroundWindow ();
+		active_ok = wait_int (r_active, 0, 1500);
+		ptr_ok = (fg == side_win && active_ok) ?
+			pointer_to (target.x, target.y) : 0;
+
+		if (fg == side_win && active_ok && ptr_ok)
+			return 1;
+
+		frame_setup_note (try, fg, active_ok, ptr_ok, target);
+
+		// give the other window time to finish, then try again
+		pump (600);
 	}
 
-	return 1;
+	frame_done ();
+	return 0;
 }
 
 static void frame_done (void)
