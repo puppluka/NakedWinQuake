@@ -9,7 +9,9 @@
 # fire. The title bar is dragged and clicked, the right border resizes the
 # window, and the minimize button is clicked, all with the real pointer, and
 # none of them may fire. The checks run twice: in a window and in borderless
-# fullscreen.
+# fullscreen. Three fresh runs close the game while the mouse is grabbed: the
+# close box, the caption menu Close, and Alt+F4. Each close must give the
+# pointer back and save the config.
 #
 # The game window comes to the front and takes the mouse and keyboard for
 # about two minutes. Do not type or use the mouse while it runs.

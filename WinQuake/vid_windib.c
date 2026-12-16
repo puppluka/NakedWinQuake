@@ -376,6 +376,12 @@ static LRESULT WINAPI WndProc (HWND hWnd, UINT msg, WPARAM wParam, LPARAM lParam
 			ToggleFullscreen ();
 			break;
 		}
+		// Alt+F4 closes the window through the same path as the close box
+		if (wParam == VK_F4 && (lParam & (1L << 29)))
+		{
+			PostMessage (hWnd, WM_CLOSE, 0, 0);
+			break;
+		}
 		// fall through
 	case WM_KEYDOWN:
 		Key_Event (MapKey (lParam), true);

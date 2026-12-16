@@ -4,7 +4,9 @@
 // alt-tab away from the game and back. The windowed run also drags the title
 // bar, clicks it, resizes from the border and clicks the minimize button with
 // the real pointer. The setup for those steps is retried once when another
-// window takes the focus, and the log says why it failed.
+// window takes the focus, and the log says why it failed. Three more runs
+// close the game while the mouse is grabbed: the close box, the caption menu
+// Close and Alt+F4. Each close must give the pointer back and save the config.
 //
 // Start it from check_native_input.sh. It needs the addresses of a few game
 // globals and a few struct offsets, so it can read the view angles, the
@@ -35,6 +37,10 @@
 #define SCAN_BACKQUOTE	0x29
 #define SCAN_UPARROW	0x48
 
+#ifndef MN_GETHMENU
+#define MN_GETHMENU	0x01E1
+#endif
+
 typedef struct
 {
 	char	name[32];
@@ -57,6 +63,9 @@ static int		thief_mode;		// 1 in the self-test run that takes the focus
 static int		thief_live;		// 1 once the self-test window starts to take it
 static int		checks_here;		// checks printed in the current mode
 static HWND		side_win;		// a window of this program that holds the focus
+static const char *game_exe;		// the native game program to start
+static const char *game_work;		// the folder that holds id1
+static char		config_path[MAX_PATH];	// id1/config.cfg in the work folder
 
 static const char	*mode = "windowed";
 static int			r_cl, r_cls, r_dest, r_attack, r_mlook, r_forward;
@@ -637,6 +646,25 @@ static void alt_tab (void)
 	in[1].ki.wVk = VK_TAB;
 	in[2].type = INPUT_KEYBOARD;
 	in[2].ki.wVk = VK_TAB;
+	in[2].ki.dwFlags = KEYEVENTF_KEYUP;
+	in[3].type = INPUT_KEYBOARD;
+	in[3].ki.wVk = VK_MENU;
+	in[3].ki.dwFlags = KEYEVENTF_KEYUP;
+	SendInput (4, in, sizeof (INPUT));
+}
+
+// A real Alt+F4, the key combination Windows uses to close a window.
+static void alt_f4 (void)
+{
+	INPUT in[4];
+
+	ZeroMemory (in, sizeof (in));
+	in[0].type = INPUT_KEYBOARD;
+	in[0].ki.wVk = VK_MENU;
+	in[1].type = INPUT_KEYBOARD;
+	in[1].ki.wVk = VK_F4;
+	in[2].type = INPUT_KEYBOARD;
+	in[2].ki.wVk = VK_F4;
 	in[2].ki.dwFlags = KEYEVENTF_KEYUP;
 	in[3].type = INPUT_KEYBOARD;
 	in[3].ki.wVk = VK_MENU;
@@ -1693,6 +1721,145 @@ static void minimize_checks (void)
 	frame_done ();
 }
 
+// ---------------------------------------------------------------- close input
+// The close box, the caption menu Close and Alt+F4, each with the mouse
+// grabbed in play. The close must stop the game cleanly, give the pointer
+// back to the desktop, and save the config.
+
+// A point on the close box of the title bar, near its left side: the system
+// can count the last pixels of the frame as the next button.
+static int close_point (POINT *out)
+{
+	RECT	r;
+	POINT	p;
+	int		x, y, run = 0, left = 0;
+
+	GetWindowRect (game, &r);
+	y = r.top + GetSystemMetrics (SM_CYFRAME) +
+		GetSystemMetrics (SM_CYCAPTION) / 2;
+	p.y = y;
+
+	for (x = r.right - 2; x > r.right - 200; x--)
+	{
+		p.x = x;
+		if (hit_test (p) == HTCLOSE)
+		{
+			left = x;
+			run++;
+		}
+		else if (run)
+			break;
+	}
+
+	if (run < 10)
+		return 0;
+
+	out->x = left + 5;
+	out->y = y;
+	return hit_test (*out) == HTCLOSE;
+}
+
+// The popup menu that belongs to the game, if one is open.
+static HWND game_menu (void)
+{
+	HWND	cur = NULL;
+
+	while ((cur = FindWindowExA (NULL, cur, "#32768", NULL)) != NULL)
+	{
+		DWORD	wp = 0;
+
+		GetWindowThreadProcessId (cur, &wp);
+		if (wp == pid && IsWindowVisible (cur))
+			return cur;
+	}
+
+	return NULL;
+}
+
+// The screen rectangle of the Close item of a menu, or 0 when it is not there.
+static int menu_close_rect (HWND menu, RECT *out)
+{
+	HMENU	hm = (HMENU)SendMessageA (menu, MN_GETHMENU, 0, 0);
+	int		count, i;
+
+	if (!hm)
+		return 0;
+
+	count = GetMenuItemCount (hm);
+	for (i = 0; i < count; i++)
+	{
+		if (GetMenuItemID (hm, i) == SC_CLOSE)
+			return GetMenuItemRect (menu, hm, i, out) ||
+				GetMenuItemRect (NULL, hm, i, out);
+	}
+
+	return 0;
+}
+
+// True when the saved config has a line with text.
+static int config_has (const char *text)
+{
+	FILE	*f = fopen (config_path, "r");
+	char	line[256];
+	int		found = 0;
+
+	if (!f)
+		return 0;
+
+	while (fgets (line, sizeof (line), f))
+	{
+		if (strstr (line, text))
+		{
+			found = 1;
+			break;
+		}
+	}
+
+	fclose (f);
+	return found;
+}
+
+// True when the pointer is back on the desktop: shown, not clipped and free
+// to move outside the old game window.
+static int pointer_back (void)
+{
+	CURSORINFO	ci;
+	RECT		clip;
+	POINT		p;
+	int			i;
+
+	for (i = 0; i < 20; i++)
+	{
+		SetCursorPos (40, 40);
+		Sleep (30);
+		GetCursorPos (&p);
+		ci.cbSize = sizeof (ci);
+		if (GetCursorInfo (&ci) && (ci.flags & CURSOR_SHOWING) &&
+			p.x == 40 && p.y == 40 && GetClipCursor (&clip) &&
+			clip.left <= 0 && clip.top <= 0 &&
+			clip.right >= GetSystemMetrics (SM_CXSCREEN) &&
+			clip.bottom >= GetSystemMetrics (SM_CYSCREEN))
+			return 1;
+	}
+
+	return 0;
+}
+
+// Set an archived cvar in the game through the real console, so the saved
+// config can be told apart from the old one.
+static void set_config_marker (int value)
+{
+	char	cmd[32];
+
+	snprintf (cmd, sizeof (cmd), "sensitivity %d", value);
+	tap (SCAN_BACKQUOTE, 0);
+	pump (400);
+	type_text (cmd);
+	pump (500);
+	tap (SCAN_BACKQUOTE, 0);
+	pump (400);
+}
+
 static int run_checks (void)
 {
 	POINT	center;
@@ -1816,13 +1983,366 @@ static int run_checks (void)
 	return 1;
 }
 
+// Stop the game if it is still there, and close its process handle.
+static void stop_game (void)
+{
+	if (proc)
+	{
+		if (WaitForSingleObject (proc, 1000) != WAIT_OBJECT_0)
+			TerminateProcess (proc, 1);
+		WaitForSingleObject (proc, 1000);
+		CloseHandle (proc);
+	}
+
+	proc = NULL;
+	game = NULL;
+	base = NULL;
+	pid = 0;
+}
+
 // Close the game and make sure it is gone, so the next run starts clean.
 static void close_game (void)
 {
 	hold_front = 0;
-	PostMessageA (game, WM_CLOSE, 0, 0);
-	if (WaitForSingleObject (proc, 5000) != WAIT_OBJECT_0)
+	if (game)
+		PostMessageA (game, WM_CLOSE, 0, 0);
+	if (proc && WaitForSingleObject (proc, 5000) != WAIT_OBJECT_0)
 		TerminateProcess (proc, 1);
+	stop_game ();
+}
+
+// Start the game in the work folder and wait until its window is in front and
+// the map is still. Returns 0 after printing the failure.
+static int start_game (int use_dinput)
+{
+	STARTUPINFOA		si;
+	PROCESS_INFORMATION	pi;
+	char				cmd[512];
+	float				yaw0;
+	int					i, settled = 0;
+
+	game = NULL;
+	base = NULL;
+	proc = NULL;
+	pid = 0;
+	intruder[0] = 0;
+	focus_lost = 0;
+	watch_focus = 0;
+	hold_front = 1;
+
+	snprintf (cmd, sizeof (cmd), "\"%s\" %s-scale 3 +map e1m1",
+		game_exe, use_dinput ? "-dinput " : "");
+	ZeroMemory (&si, sizeof (si));
+	si.cb = sizeof (si);
+	ZeroMemory (&pi, sizeof (pi));
+
+	if (!CreateProcessA (NULL, cmd, NULL, NULL, FALSE, 0, NULL,
+		(char *)game_work, &si, &pi))
+	{
+		printf ("FAIL  start the game (error %lu)\n", GetLastError ());
+		fflush (stdout);
+		failed++;
+		return 0;
+	}
+
+	proc = pi.hProcess;
+	pid = pi.dwProcessId;
+	CloseHandle (pi.hThread);
+
+	for (i = 0; i < 200 && !game; i++)
+	{
+		game = FindWindowA ("WinQuake", NULL);
+		if (game && IsWindowVisible (game))
+			break;
+		game = NULL;
+		Sleep (100);
+	}
+
+	if (!game)
+	{
+		fail ("game window");
+		stop_game ();
+		return 0;
+	}
+
+	// the snapshot can come back empty while the game is still starting
+	for (i = 0; i < 20 && !base; i++)
+	{
+		base = module_base ();
+		if (!base)
+			Sleep (100);
+	}
+
+	if (!base)
+	{
+		fail ("game memory");
+		stop_game ();
+		return 0;
+	}
+
+	pump (3000);
+	if (!force_foreground ())
+	{
+		fail_front ("start-up", "game window in front");
+		stop_game ();
+		return 0;
+	}
+
+	// wait for the map: the start demo may still be playing, and a moving
+	// world makes every check below meaningless
+	yaw0 = read_yaw ();
+	for (i = 0; i < 40 && !settled; i++)
+	{
+		pump (500);
+		if (fabs (read_yaw () - yaw0) < 0.01 && read_int (r_cls) == 2 &&
+			read_int (r_dest) == 0)
+			settled = 1;
+		yaw0 = read_yaw ();
+	}
+
+	if (!settled)
+	{
+		fail ("map ready (world still)");
+		stop_game ();
+		return 0;
+	}
+
+	return 1;
+}
+
+// Wait for the game to end after a close. Returns 1 on a clean exit, and
+// stops the game if it stays open.
+static int wait_exit_code (DWORD *code)
+{
+	*code = 1;
+	if (WaitForSingleObject (proc, 5000) != WAIT_OBJECT_0)
+	{
+		TerminateProcess (proc, 1);
+		WaitForSingleObject (proc, 1000);
+		return 0;
+	}
+
+	if (!GetExitCodeProcess (proc, code))
+		*code = 1;
+	return 1;
+}
+
+// Say what the game did when a close check failed.
+static void close_failed_note (const char *where, int closed, DWORD code)
+{
+	if (!closed || code != 0)
+	{
+		printf ("info: %s exit closed %d code %lu\n", where, closed,
+			(unsigned long)code);
+		fflush (stdout);
+	}
+}
+
+// Click the close box of the title bar with the real pointer.
+static void close_box_check (void)
+{
+	POINT	p;
+	DWORD	code = 0;
+	int		closed, grabbed, ok;
+
+	mode = "close";
+	if (!start_game (0))
+		return;
+
+	set_config_marker (7);
+	grabbed = read_int (r_active) == 1;
+	check ("close box: mouse grabbed", grabbed);
+	if (!grabbed)
+	{
+		stop_game ();
+		return;
+	}
+
+	if (!close_point (&p))
+	{
+		RECT	r;
+
+		GetWindowRect (game, &r);
+		printf ("info: close box point: rect %ld,%ld,%ld,%ld iconic %d "
+			"style 0x%lx\n", (long)r.left, (long)r.top, (long)r.right,
+			(long)r.bottom, IsIconic (game), (unsigned long)GetWindowLong (game, GWL_STYLE));
+		fflush (stdout);
+		fail ("close box point");
+		stop_game ();
+		return;
+	}
+
+	if (!frame_ready (p))
+	{
+		fail ("close box: pointer on the close box");
+		stop_game ();
+		return;
+	}
+
+	ok = game_under (p);
+	check ("close box under the pointer", ok);
+	if (!ok)
+	{
+		frame_done ();
+		stop_game ();
+		return;
+	}
+
+	if (!frame_click (p))
+	{
+		fail ("close box: pointer on the close box");
+		frame_done ();
+		stop_game ();
+		return;
+	}
+
+	closed = wait_exit_code (&code);
+	frame_done ();
+	close_failed_note ("close box", closed, code);
+
+	check ("close box: game closes", closed && code == 0);
+	check ("close box: pointer comes back", pointer_back ());
+	check ("close box: config saved", config_has ("sensitivity \"7\""));
+	stop_game ();
+}
+
+// Right-click the title bar to open the caption menu, then click Close.
+static void caption_menu_check (void)
+{
+	POINT	p;
+	RECT	item;
+	HWND	menu;
+	DWORD	code = 0;
+	int		closed, grabbed, i, ok, cx, cy;
+
+	mode = "close";
+	if (!start_game (0))
+		return;
+
+	set_config_marker (8);
+	grabbed = read_int (r_active) == 1;
+	check ("caption menu: mouse grabbed", grabbed);
+	if (!grabbed)
+	{
+		stop_game ();
+		return;
+	}
+
+	if (!caption_point (&p))
+	{
+		fail ("title bar point");
+		stop_game ();
+		return;
+	}
+
+	if (!frame_ready (p))
+	{
+		fail ("caption menu: pointer on the title bar");
+		stop_game ();
+		return;
+	}
+
+	ok = game_under (p);
+	check ("title bar under the pointer", ok);
+	if (!ok || !pointer_to (p.x, p.y))
+	{
+		fail ("caption menu: pointer on the title bar");
+		frame_done ();
+		stop_game ();
+		return;
+	}
+
+	pump (100);
+	mouse (MOUSEEVENTF_RIGHTDOWN);
+	pump (120);
+	mouse (MOUSEEVENTF_RIGHTUP);
+	pump (500);
+
+	menu = NULL;
+	for (i = 0; i < 20 && !menu; i++)
+	{
+		menu = game_menu ();
+		if (!menu)
+			Sleep (50);
+	}
+
+	if (!menu || !menu_close_rect (menu, &item))
+	{
+		fail ("caption menu opens");
+		frame_done ();
+		stop_game ();
+		return;
+	}
+
+	check ("caption menu opens", 1);
+	cx = (item.left + item.right) / 2;
+	cy = (item.top + item.bottom) / 2;
+	if (!pointer_to (cx, cy))
+	{
+		fail ("caption menu: pointer on Close");
+		frame_done ();
+		stop_game ();
+		return;
+	}
+
+	pump (100);
+	mouse (MOUSEEVENTF_LEFTDOWN);
+	pump (120);
+	mouse (MOUSEEVENTF_LEFTUP);
+
+	closed = wait_exit_code (&code);
+	frame_done ();
+	close_failed_note ("caption menu", closed, code);
+
+	check ("caption menu: game closes", closed && code == 0);
+	check ("caption menu: pointer comes back", pointer_back ());
+	check ("caption menu: config saved", config_has ("sensitivity \"8\""));
+	stop_game ();
+}
+
+// Send Alt+F4 with the real keyboard while the game is in front and the mouse
+// is grabbed.
+static void alt_f4_check (void)
+{
+	DWORD	code = 0;
+	int		closed, grabbed;
+
+	mode = "close";
+	if (!start_game (0))
+		return;
+
+	set_config_marker (9);
+	if (!force_foreground () || GetForegroundWindow () != game)
+	{
+		fail ("alt-f4: game window in front");
+		stop_game ();
+		return;
+	}
+
+	grabbed = read_int (r_active) == 1;
+	check ("alt-f4: mouse grabbed", grabbed);
+	if (!grabbed)
+	{
+		stop_game ();
+		return;
+	}
+
+	alt_f4 ();
+	closed = wait_exit_code (&code);
+	frame_done ();
+	close_failed_note ("alt-f4", closed, code);
+
+	check ("alt-f4: game closes", closed && code == 0);
+	check ("alt-f4: pointer comes back", pointer_back ());
+	check ("alt-f4: config saved", config_has ("sensitivity \"9\""));
+	stop_game ();
+}
+
+static void close_checks (void)
+{
+	close_box_check ();
+	caption_menu_check ();
+	alt_f4_check ();
 }
 
 // ---------------------------------------------------------------- self-test
@@ -1979,11 +2499,7 @@ static int self_test (const char *self, const char *exe, const char *work,
 
 int main (int argc, char **argv)
 {
-	STARTUPINFOA		si;
-	PROCESS_INFORMATION	pi;
-	char				cmd[512];
-	int					i, settled = 0, use_dinput = 0;
-	float				yaw0;
+	int					use_dinput = 0;
 
 	if (argc >= 2 && !strcmp (argv[1], "--dinput"))
 	{
@@ -2058,79 +2574,12 @@ int main (int argc, char **argv)
 		return 1;
 	}
 
-	snprintf (cmd, sizeof (cmd), "\"%s\" %s-scale 3 +map e1m1",
-		argv[1], use_dinput ? "-dinput " : "");
-	ZeroMemory (&si, sizeof (si)); si.cb = sizeof (si);
-	ZeroMemory (&pi, sizeof (pi));
+	game_exe = argv[1];
+	game_work = argv[2];
+	snprintf (config_path, sizeof (config_path), "%s/id1/config.cfg", argv[2]);
 
-	if (!CreateProcessA (NULL, cmd, NULL, NULL, FALSE, 0, NULL, argv[2], &si, &pi))
+	if (!start_game (use_dinput))
 	{
-		printf ("FAIL  start the game (error %lu)\n", GetLastError ());
-		printf ("0 passed, 1 failed\n");
-		return 1;
-	}
-
-	proc = pi.hProcess;
-	pid = pi.dwProcessId;
-
-	for (i = 0; i < 200 && !game; i++)
-	{
-		game = FindWindowA ("WinQuake", NULL);
-		if (game && IsWindowVisible (game))
-			break;
-		game = NULL;
-		Sleep (100);
-	}
-
-	if (!game)
-	{
-		fail ("game window");
-		TerminateProcess (proc, 1);
-		printf ("0 passed, 1 failed\n");
-		return 1;
-	}
-
-	// the snapshot can come back empty while the game is still starting
-	for (i = 0; i < 20 && !base; i++)
-	{
-		base = module_base ();
-		if (!base)
-			Sleep (100);
-	}
-
-	if (!base)
-	{
-		fail ("game memory");
-		close_game ();
-		printf ("0 passed, 1 failed\n");
-		return 1;
-	}
-
-	pump (3000);
-	if (!force_foreground ())
-	{
-		fail_front ("start-up", "game window in front");
-		close_game ();
-		printf ("0 passed, 1 failed\n");
-		return 1;
-	}
-
-	// wait for the map: the start demo may still be playing, and a moving
-	// world makes every check below meaningless
-	yaw0 = read_yaw ();
-	for (i = 0; i < 40 && !settled; i++)
-	{
-		pump (500);
-		if (fabs (read_yaw () - yaw0) < 0.01 && read_int (r_cls) == 2 &&
-			read_int (r_dest) == 0)
-			settled = 1;
-		yaw0 = read_yaw ();
-	}
-
-	if (!settled)
-	{
-		fail ("map ready (world still)");
-		close_game ();
 		printf ("0 passed, 1 failed\n");
 		return 1;
 	}
@@ -2180,6 +2629,11 @@ int main (int argc, char **argv)
 	}
 
 	close_game ();
+
+	// closing the game while the mouse is grabbed is checked in its own
+	// fresh runs. A stolen focus already names the failure and stops.
+	if (!focus_lost)
+		close_checks ();
 
 	printf ("%d passed, %d failed\n", passed, failed);
 	return failed ? 1 : 0;
